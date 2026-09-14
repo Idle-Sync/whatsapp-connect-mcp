@@ -351,7 +351,9 @@ func TestRunnerRetriesNotReady(t *testing.T) {
 func TestRebindMovesTheFile(t *testing.T) {
 	first, second := t.TempDir(), t.TempDir()
 	s := mustLoad(t, first)
-	s.Rebind(second)
+	if _, err := s.Rebind(second, time.Now()); err != nil {
+		t.Fatalf("Rebind: %v", err)
+	}
 	if _, err := s.Add(gate.Delivery{Kind: "text", To: "111@s.whatsapp.net", Text: "later", FireAt: time.Now().Unix() + 600}, "preview"); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
@@ -360,5 +362,23 @@ func TestRebindMovesTheFile(t *testing.T) {
 	}
 	if got := mustLoad(t, first).List(); len(got) != 0 {
 		t.Fatalf("schedules still written to the old directory: %d", len(got))
+	}
+}
+
+// Rebind takes over what the target file already holds — a re-pairing
+// of a number whose pending sends were left by `remove` — and drops what
+// it would have dropped at startup.
+func TestRebindReadsTheTargetFile(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	seed := mustLoad(t, second)
+	if _, err := seed.Add(gate.Delivery{Kind: "text", To: "111@s.whatsapp.net", Text: "pending", FireAt: time.Now().Unix() + 600}, "p"); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	s := mustLoad(t, first)
+	if _, err := s.Rebind(second, time.Now()); err != nil {
+		t.Fatalf("Rebind: %v", err)
+	}
+	if got := s.List(); len(got) != 1 || got[0].Preview != "p" {
+		t.Fatalf("List after Rebind = %v, want the target file's pending send", got)
 	}
 }

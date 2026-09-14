@@ -89,8 +89,13 @@ func wipeAccount(dataDir, ownJID string, st attachable, out io.Writer) error {
 	var failures []error
 	if pending, err := accounts.For(dataDir, ""); err != nil {
 		failures = append(failures, err)
+		st.Detach()
 	} else if err := st.Attach(pending.Messages()); err != nil {
 		failures = append(failures, fmt.Errorf("release the account's message store: %w", err))
+		// Let go of the file some other way: a store still naming it
+		// would take the re-pairing's attach of the same path for a
+		// no-op and serve the deleted file through the orphaned handle.
+		st.Detach()
 	}
 	removed, err := accounts.Wipe(acct)
 	if len(removed) > 0 {
@@ -110,6 +115,7 @@ func wipeAccount(dataDir, ownJID string, st attachable, out io.Writer) error {
 // pairing and logout paths can be tested without a database.
 type attachable interface {
 	Attach(path string) error
+	Detach()
 }
 
 // cliAccount resolves the paired account's paths for a short-lived

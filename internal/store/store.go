@@ -53,8 +53,22 @@ var ErrLocked = errors.New("not connected to WhatsApp — stored messages stay l
 func (s *Store) conn() *sql.DB {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	if s.dbh == nil {
+		return detachedDB
+	}
 	return s.dbh
 }
+
+// detachedDB is what conn answers while nothing is attached: a closed
+// handle, so every query fails with "database is closed" rather than a nil
+// dereference.
+var detachedDB = func() *sql.DB {
+	db, err := sql.Open("sqlite", "file::memory:")
+	if err == nil {
+		_ = db.Close()
+	}
+	return db
+}()
 
 // Guard makes every read conditional on ready. Reads answer only while
 // ready() reports true; otherwise they return ErrLocked without touching
@@ -172,6 +186,25 @@ func (s *Store) Attach(path string) error {
 		_ = old.Close()
 	}
 	return nil
+}
+
+// Detach closes the database handle and forgets the path, so the next
+// Attach opens whatever it names afresh — even the same path. For the
+// wipe: releasing the account's file by attaching the pending one can
+// fail, and a store still naming the file about to be deleted would treat
+// the re-pairing's attach of that same path as a no-op and go on serving
+// the deleted file through the orphaned handle. Reads and writes fail
+// until something is attached.
+func (s *Store) Detach() {
+	s.attachMu.Lock()
+	defer s.attachMu.Unlock()
+	s.mu.Lock()
+	old := s.dbh
+	s.dbh, s.path = nil, ""
+	s.mu.Unlock()
+	if old != nil {
+		_ = old.Close()
+	}
 }
 
 // Generation identifies this database file: a random value minted when it

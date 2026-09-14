@@ -199,9 +199,15 @@ func runServe(args []string) int {
 		if err != nil {
 			return err
 		}
+		if err := st.Attach(p.Messages()); err != nil {
+			return err
+		}
 		account.Set(p)
-		schedStore.Rebind(p.Dir)
-		return st.Attach(p.Messages())
+		dropped, err := schedStore.Rebind(p.Dir, time.Now())
+		for _, e := range dropped {
+			fmt.Fprintf(os.Stderr, "serve: dropped schedule %s — its fire time passed while this account was not being served\n", e.ID)
+		}
+		return err
 	})
 
 	// A logout, from the phone or from here, deletes the account's stored
@@ -221,6 +227,17 @@ func runServe(args []string) int {
 		}
 		if err := wipeAccount(dataDir, own, st, os.Stderr); err != nil {
 			fmt.Fprintf(os.Stderr, "serve: %v\n", err)
+		}
+		// Everything else account-bound parks on the pending directory
+		// with the store, so nothing written from here on — a download, a
+		// backup, a schedule — re-seeds the directory just wiped, and the
+		// wiped account's trust list stops answering for whoever pairs
+		// next.
+		if p, err := accounts.For(dataDir, ""); err == nil {
+			account.Set(p)
+			if _, err := schedStore.Rebind(p.Dir, time.Now()); err != nil {
+				fmt.Fprintf(os.Stderr, "serve: %v\n", err)
+			}
 		}
 	})
 	runner := schedule.NewRunner(schedStore, func(ctx context.Context, d gate.Delivery) error {

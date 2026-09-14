@@ -152,15 +152,23 @@ func (s *Store) Remove(id string) (removed bool, err error) {
 	return removed, err
 }
 
-// Rebind moves the store to dir's schedule file: the account directory a
-// running server serves from has changed (a pairing named the account).
-// What is in memory stays — at a first pairing it is empty, and at a
-// re-pairing after a logout it was cleared with the logout — and is
-// persisted to the new place on the next change.
-func (s *Store) Rebind(dir string) {
+// Rebind moves the store to dir's schedule file and takes over what that
+// file holds, the way Load does at startup (entries missed by more than
+// the grace are dropped and returned): the account directory a running
+// server serves from has changed — a pairing named the account, or a
+// logout parked it on the pending one — and the sends pending for that
+// account are the ones to run now, not the previous account's.
+func (s *Store) Rebind(dir string, now time.Time) ([]Entry, error) {
+	loaded, dropped, err := Load(dir, now)
+	if err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
-	s.path = filepath.Join(dir, fileName)
+	s.path = loaded.path
+	s.entries = loaded.entries
 	s.mu.Unlock()
+	s.notify()
+	return dropped, nil
 }
 
 // ErrNotReady is what a delivery returns when the server cannot send right

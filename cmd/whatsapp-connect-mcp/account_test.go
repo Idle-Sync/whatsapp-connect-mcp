@@ -88,6 +88,7 @@ func TestWipeAccountWithoutAccountIsNoop(t *testing.T) {
 type failingAttach struct{}
 
 func (failingAttach) Attach(string) error { return errors.New("disk full") }
+func (failingAttach) Detach()             {}
 
 // A store that cannot be released must not stop the wipe: the media and
 // the backups (full copies of the database) still go, and the attach

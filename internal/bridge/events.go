@@ -100,7 +100,13 @@ func (b *Bridge) handleEvent(raw any) {
 		// a NAT that dropped the flow: whatsmeow forces its own reconnect
 		// after three minutes of misses and dispatches no Disconnected for
 		// it, so waiting for that would leave the store open the whole way.
-		if evt.ErrorCount >= keepAliveMissesToLock && connState(b.state.Load()) == stConnected {
+		// A timeout from a socket that has since been replaced — whatsmeow
+		// dispatches these from a goroutine, and its forced reconnect can
+		// land first — carries a LastSuccess older than the current
+		// connect. The new socket's keepalive loop starts its count at
+		// zero, so no restored event would ever lift a lock raised for it.
+		stale := evt.LastSuccess.Before(time.UnixMilli(b.connectedAtMs.Load()))
+		if evt.ErrorCount >= keepAliveMissesToLock && connState(b.state.Load()) == stConnected && !stale {
 			b.noteDisconnect("keepalive_timeout")
 			b.keepAliveLocked.Store(true) // before the state, so no gap wears the flag wrongly
 			b.setState(stConnecting)

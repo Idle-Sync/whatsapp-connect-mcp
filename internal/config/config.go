@@ -354,7 +354,10 @@ func (r *ScopeReader) current() Config {
 	defer r.mu.Unlock()
 	acct := r.accountDir()
 	if acct != r.lastDir {
-		r.lastGood, r.lastDir = Config{}, acct
+		// Forgotten fail-closed: an empty allowlist, not the zero Config,
+		// whose scope normalises to "all". Until the new directory reads
+		// cleanly nothing is readable, never everything.
+		r.lastGood, r.lastDir = Config{ChatScope: ScopeAllowlist}, acct
 	}
 	if c, err := LoadFor(r.dir, acct); err == nil {
 		r.lastGood = c

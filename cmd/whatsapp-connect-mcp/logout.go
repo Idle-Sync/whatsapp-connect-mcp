@@ -25,8 +25,8 @@ const loginWait = 20 * time.Second
 
 // wipeWait bounds how long logout waits for the account wipe once the
 // logout itself has landed. The wipe's own ceiling is accounts.Wipe's
-// removeWait (10s, one deadline for all its paths) plus the session-store
-// purge's busy timeout (10s) and the store re-attach; this leaves room.
+// removeWait per path (3s, seven paths) plus the session-store purge's
+// busy timeout (10s) and the store re-attach; this leaves room.
 const wipeWait = 90 * time.Second
 
 // runLogout implements the "logout" subcommand: sign this device out on

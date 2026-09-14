@@ -60,6 +60,15 @@ func (r *Runner) Run(ctx context.Context) {
 		err := r.deliver(ctx, entry.Delivery)
 		switch {
 		case errors.Is(err, gate.ErrRateLimited), errors.Is(err, ErrNotReady):
+			// Waiting, not failing — but not forever: the same grace that
+			// drops a send missed while serve was down applies to one the
+			// connection kept from going out. A "good morning" scheduled
+			// for nine must not go out at three.
+			if time.Since(time.Unix(entry.Delivery.FireAt, 0)) > missedGrace {
+				_, _ = fmt.Fprintf(r.log, "schedule %s dropped — could not be sent within %s of its time\n", entry.ID, missedGrace)
+				_, _ = r.store.Remove(entry.ID)
+				continue
+			}
 			if !r.sleep(ctx, r.retryEvery) {
 				return
 			}

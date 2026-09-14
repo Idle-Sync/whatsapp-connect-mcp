@@ -165,6 +165,7 @@ async function refreshStatus() {
   try {
     const s = await api("/api/status");
     const justLocked = Boolean(s.locked) && !(lastStatus && lastStatus.locked);
+    const justUnlocked = !s.locked && Boolean(lastStatus && lastStatus.locked);
     lastStatus = s;
     document.getElementById("state-name").textContent = s.state;
     document.getElementById("state").className = "badge " + s.state;
@@ -185,6 +186,12 @@ async function refreshStatus() {
       currentChat = null;
       search.q = "";
       empty(document.getElementById("messages-list"), "locked — stored messages can't be shown until WhatsApp confirms this device is still linked");
+      loadChats();
+      loadDrafts();
+      loadSchedules();
+    }
+    // And back: the "locked" placeholders must not outlive the lock.
+    if (justUnlocked) {
       loadChats();
       loadDrafts();
       loadSchedules();

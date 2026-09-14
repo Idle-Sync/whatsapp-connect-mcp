@@ -212,7 +212,8 @@ func TestKeepAliveMissesLockAfterTwo(t *testing.T) {
 	if !b.Ready() {
 		t.Fatal("a single missed keepalive locked reads")
 	}
-	b.handleEvent(&events.KeepAliveTimeout{ErrorCount: 2})
+	// LastSuccess after the connect: a timeout from the current socket.
+	b.handleEvent(&events.KeepAliveTimeout{ErrorCount: 2, LastSuccess: time.Now().Add(time.Second)})
 	if b.Ready() {
 		t.Fatal("two missed keepalives left reads open")
 	}
@@ -458,5 +459,17 @@ func TestLogoutWordingPinnedToWhatsmeow(t *testing.T) {
 		if !strings.Contains(string(src), want) {
 			t.Fatalf("whatsmeow's Logout no longer contains %s — update Bridge.Logout's classifier", want)
 		}
+	}
+}
+
+// TestStaleKeepAliveTimeoutIsIgnored: a timeout from a socket that has
+// since been replaced (its LastSuccess predates the current connect) must
+// not lock the healthy new one — no restored event would ever lift it.
+func TestStaleKeepAliveTimeoutIsIgnored(t *testing.T) {
+	b, _ := newTestBridge(t)
+	b.handleEvent(&events.Connected{})
+	b.handleEvent(&events.KeepAliveTimeout{ErrorCount: 5, LastSuccess: time.Now().Add(-time.Minute)})
+	if !b.Ready() {
+		t.Fatal("a keepalive timeout from a replaced socket locked reads")
 	}
 }

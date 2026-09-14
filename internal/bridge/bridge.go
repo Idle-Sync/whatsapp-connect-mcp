@@ -137,8 +137,10 @@ type Bridge struct {
 
 	// keepAliveLocked records that the lock in force was raised by missed
 	// keepalives — the one lock a restored keepalive may lift. Cleared by
-	// every other state change, so a stale KeepAliveRestored from an old
-	// socket cannot lift a lock raised by a disconnect or a new Connect.
+	// every change to a state other than connecting, so a stale
+	// KeepAliveRestored from an old socket cannot lift a lock raised by a
+	// disconnect, and consulted by connectErr so an already-connected
+	// answer from the unanswering socket does not lift it either.
 	keepAliveLocked atomic.Bool
 
 	// onLoggedOut runs once per logout, server- or user-initiated, with the
@@ -150,6 +152,15 @@ type Bridge struct {
 	// reported through Status so the dashboard can show a pairing this
 	// run could not take up. Guarded by clientMu.
 	pairErr string
+	// pairMu serializes remember end to end, hook included: whatsmeow
+	// dispatches PairSuccess and Connected from separate goroutines, and
+	// a second remember for the same account must not lift the ingest
+	// pause while the first is still attaching the store.
+	pairMu sync.Mutex
+	// retryingHook is set while a goroutine is re-running a paired hook
+	// that failed, on a timer — a connection that stays up gives no other
+	// occasion to ask again.
+	retryingHook atomic.Bool
 
 	// recovering counts the pairing-recovery goroutines a logout has
 	// started, so a test can cancel openCtx and wait for them to stop
@@ -343,15 +354,19 @@ func (b *Bridge) rememberPaired() {
 // store at the account's file, and a write let through after it refused
 // or failed would land in whatever file is attached — the pending one.
 func (b *Bridge) remember(own string) {
+	b.pairMu.Lock()
+	defer b.pairMu.Unlock()
+
 	b.clientMu.Lock()
 	changed := b.pairedJID != own
 	b.pairedJID = own
 	hook := b.onPaired
 	b.clientMu.Unlock()
-	// A hook that refused last time is asked again on every later
-	// connect: its failure may have been passing (a file still held open,
-	// a disk momentarily full), and a bridge that never asked again would
-	// drop messages for as long as it ran.
+	// A hook that refused last time is asked again — at every later
+	// connect, and on a timer meanwhile (a connection that stays up
+	// offers no other occasion): its failure may have been passing (a
+	// file still held open, a disk momentarily full), and a bridge that
+	// never asked again would drop messages for as long as it ran.
 	if hook != nil && (changed || b.unservable.Load()) {
 		err := hook(own)
 		b.unservable.Store(err != nil)
@@ -366,13 +381,44 @@ func (b *Bridge) remember(own string) {
 			// never paused, and the pairing it cannot serve is about to
 			// send its history.
 			b.ingestPaused.Store(true)
-			_, _ = fmt.Fprintf(b.diag, "whatsapp: paired, but this account cannot be served yet (%v) — nothing is stored or shown until that is fixed; retried at the next connect\n", err)
+			_, _ = fmt.Fprintf(b.diag, "whatsapp: paired, but this account cannot be served yet (%v) — nothing is stored or shown until that is fixed; retried shortly\n", err)
+			b.retryHookLater(own)
 		}
 	}
 	if b.unservable.Load() {
 		return
 	}
 	b.ingestPaused.Store(false)
+}
+
+// hookRetryEvery is how often a failed paired hook is re-run while the
+// account stays unservable. A field-like var so tests need not wait.
+var hookRetryEvery = 30 * time.Second
+
+// retryHookLater re-runs remember for own on a timer until the hook
+// accepts, the account changes, or the bridge's context ends. One retrier
+// at a time.
+func (b *Bridge) retryHookLater(own string) {
+	if !b.retryingHook.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer b.retryingHook.Store(false)
+		for b.unservable.Load() {
+			select {
+			case <-b.openCtx.Done():
+				return
+			case <-time.After(hookRetryEvery):
+			}
+			b.clientMu.RLock()
+			still := b.pairedJID == own
+			b.clientMu.RUnlock()
+			if !still {
+				return
+			}
+			b.remember(own)
+		}
+	}()
 }
 
 // OnPaired registers fn to run, with the account's own chat JID, whenever
@@ -388,8 +434,13 @@ func (b *Bridge) remember(own string) {
 // event remembers the account too, as a backstop, and is a no-op when
 // nothing changed.
 //
+// A bridge opened on an already-paired device remembers that account in
+// Open, before any hook can be registered, so fn does not fire for it:
+// the caller chose that account's files at startup itself.
+//
 // fn returning an error means this run cannot serve that account; the
-// post-logout ingest pause then stays on, so nothing is written anywhere.
+// post-logout ingest pause then stays on, so nothing is written anywhere,
+// and fn is asked again — at the next connect, and on a timer meanwhile.
 func (b *Bridge) OnPaired(fn func(ownJID string) error) {
 	b.clientMu.Lock()
 	b.onPaired = fn
@@ -452,6 +503,9 @@ func (b *Bridge) loggedOut() error {
 	// not landing in the store the wipe points at next.
 	b.ingestPaused.Store(true)
 	b.unservable.Store(false) // the next pairing's hook decides afresh
+	b.clientMu.Lock()
+	b.pairErr = ""
+	b.clientMu.Unlock()
 	b.noteDisconnect("logged_out")
 	b.setState(stUnpaired)
 	if own == "" {
@@ -773,7 +827,11 @@ func (b *Bridge) connectErr(err error) error {
 	case err == nil:
 		return nil
 	case errors.Is(err, whatsmeow.ErrAlreadyConnected):
-		if b.wa().IsLoggedIn() {
+		// An authenticated socket that the keepalives have stopped
+		// vouching for is not confirmed either: whatsmeow's IsLoggedIn
+		// stays true on a dead socket, which is the whole reason the
+		// keepalive lock exists. It lifts when a ping answers.
+		if b.wa().IsLoggedIn() && !b.keepAliveLocked.Load() {
 			b.setState(stConnected)
 			return nil
 		}

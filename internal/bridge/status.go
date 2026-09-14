@@ -92,6 +92,10 @@ func (b *Bridge) setState(s connState) {
 	if connState(b.state.Swap(int32(s))) != s {
 		b.stateSince.Store(time.Now().Unix())
 	}
+	// The keepalive lock lives only in the connecting state; every other
+	// state is its own answer. (A Connect call enters connecting too and
+	// deliberately leaves the flag alone — a lock the keepalives raised is
+	// theirs to lift, and connectErr consults it for that reason.)
 	if s != stConnecting {
 		b.keepAliveLocked.Store(false)
 	}

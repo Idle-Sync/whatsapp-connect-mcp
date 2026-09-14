@@ -522,6 +522,13 @@ func (h *Handler) handleDraftAction(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// A send, so locked like every other: Approve consumes the draft
+	// before delivering, and a delivery into a dead socket would lose
+	// the send the human just confirmed.
+	if err := h.locked(); err != nil {
+		h.storeError(w, err, "")
+		return
+	}
 	res, err := h.deps.Gate.Approve(r.Context(), token)
 	if err != nil {
 		h.writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()}) // gate errors are category-only
@@ -541,6 +548,16 @@ func (h *Handler) handleBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.deps.Store.BackupTo(path); err != nil {
+		if errors.Is(err, store.ErrLocked) {
+			// The lock is the store's, not the file's: the command-line
+			// backup works on this machine regardless, and someone about
+			// to unlink should know that before they do.
+			h.writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"error":  err.Error() + " — to export before unlinking, run `whatsapp-connect-mcp backup` in a terminal",
+				"locked": true,
+			})
+			return
+		}
 		h.storeError(w, err, err.Error()) // BackupTo errors are path-free by contract
 		return
 	}
