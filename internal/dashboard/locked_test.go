@@ -22,6 +22,9 @@ func (l *lockedStore) SearchMessages(string, string, int) ([]store.MessageRow, e
 	return nil, store.ErrLocked
 }
 func (l *lockedStore) BackupTo(string) error { return store.ErrLocked }
+func (l *lockedStore) Chat(string) (store.ChatRow, bool, error) {
+	return store.ChatRow{}, false, store.ErrLocked
+}
 
 func lockedHandler(t *testing.T) (*Handler, *http.Cookie) {
 	t.Helper()
@@ -111,5 +114,23 @@ func TestUnlockedStoreStillAnswers(t *testing.T) {
 	h, cookie := lockedHandler(t)
 	if w := lockedGet(t, "/api/chats?limit=5", h, cookie); w.Code != http.StatusOK {
 		t.Fatalf("/api/chats with an ordinary store = %d, want 200", w.Code)
+	}
+}
+
+// The readable-chats tab must not render every allowed chat as unknown
+// while the store is locked — that invites pruning entries that are fine.
+// It answers the lock instead, like every other content read.
+func TestScopeListSaysLockedNotUnknown(t *testing.T) {
+	ls := &lockedStore{}
+	h, cookie := newTestHandlerWith(t, func(d *Deps) {
+		d.Store = ls
+		d.Bridge = &fakeBridge{status: bridge.Status{State: "offline"}}
+	})
+	if w := mutate(t, h, cookie, http.MethodPost, "/api/scope", `{"jid":"a@s.whatsapp.net"}`); w.Code != http.StatusOK {
+		t.Fatalf("add = %d (%s)", w.Code, w.Body.String())
+	}
+	w := lockedGet(t, "/api/scope", h, cookie)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET /api/scope with a locked store = %d, want 503; body %s", w.Code, w.Body.String())
 	}
 }

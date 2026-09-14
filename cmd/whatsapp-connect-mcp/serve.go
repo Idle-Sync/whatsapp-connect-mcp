@@ -135,6 +135,15 @@ func runServe(args []string) int {
 			fmt.Fprintf(os.Stderr, "serve: %v\n", err)
 		}
 	})
+	// The wipe parks the store on the pending directory; whichever way the
+	// next pairing arrives — the dashboard, `setup` in another process,
+	// stdio's pairing wait — this points it back at the account's own file
+	// before the first write for it.
+	br.OnPaired(func(own string) {
+		if err := attachAccount(dataDir, own, st, os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "serve: %v\n", err)
+		}
+	})
 	tidyStore(st, br, os.Stderr)
 
 	home, err := os.UserHomeDir()

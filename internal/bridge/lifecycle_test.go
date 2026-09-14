@@ -204,10 +204,14 @@ func TestConnectOutcomeSettlesState(t *testing.T) {
 		t.Fatalf("after a failed connect: state %q, want offline", got)
 	}
 
+	// Already-connected on a socket that has not authenticated (this test
+	// client never logs in) is not confirmation: the state stays connecting
+	// for the Connected event on the socket whatsmeow re-opens after
+	// pairing. Only an authenticated socket may land in connected here.
 	b.setState(stConnecting)
 	_ = b.connectErr(whatsmeow.ErrAlreadyConnected)
-	if got := b.Status().State; got != "connected" {
-		t.Fatalf("after already-connected: state %q, want connected", got)
+	if got := b.Status().State; got != "connecting" {
+		t.Fatalf("after already-connected without a login: state %q, want connecting", got)
 	}
 
 	// Success leaves connecting in place: the Connected event advances it.

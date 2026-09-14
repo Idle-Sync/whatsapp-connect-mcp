@@ -802,6 +802,18 @@ func (d *toolDeps) pollNewMessages(ctx context.Context, req *mcp.CallToolRequest
 		if err != nil || cursor < 0 {
 			return nil, nil, errors.New("invalid cursor — pass the next_cursor value from a previous poll_new_messages call, or omit it to start from now")
 		}
+		// A cursor past the end of the store came from a store that no
+		// longer exists: a logout wiped it and the re-pairing numbers rows
+		// from one again. Replaying it would answer "no new messages"
+		// until that many rows had accumulated, silently — so it is
+		// refused, and the caller told to start over.
+		latest, err := d.st.LatestRowID()
+		if err != nil {
+			return nil, nil, err
+		}
+		if cursor > latest {
+			return nil, nil, errors.New("stale cursor — this server's stored history was reset since that cursor was issued; omit cursor to start from now")
+		}
 	}
 
 	pollEvery := d.pollEvery

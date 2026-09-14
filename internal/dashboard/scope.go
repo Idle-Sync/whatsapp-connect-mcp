@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/config"
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/store"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/target"
 )
 
@@ -40,9 +41,14 @@ func (h *Handler) handleScope(w http.ResponseWriter, r *http.Request) {
 		if cfg.ScopeActive() {
 			mode = config.ScopeAllowlist
 		}
+		rows, err := h.scopeRows(cfg.ReadableChats)
+		if err != nil {
+			h.storeError(w, err, "store unavailable")
+			return
+		}
 		h.writeJSON(w, http.StatusOK, map[string]any{
 			"mode":  mode,
-			"chats": h.scopeRows(cfg.ReadableChats),
+			"chats": rows,
 		})
 	case http.MethodPost:
 		h.mutating(h.handleScopeAdd)(w, r)
@@ -51,17 +57,23 @@ func (h *Handler) handleScope(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// scopeRows decorates the configured JIDs with their chat names.
-func (h *Handler) scopeRows(jids []string) []scopeRow {
+// scopeRows decorates the configured JIDs with their chat names. A locked
+// store is returned as the error it is: rendering every allowed chat as
+// "unknown" would invite the user to prune entries that are fine.
+func (h *Handler) scopeRows(jids []string) ([]scopeRow, error) {
 	out := make([]scopeRow, 0, len(jids))
 	for _, jid := range jids {
 		row := scopeRow{JID: jid}
-		if chat, ok, err := h.deps.Store.Chat(jid); err == nil && ok {
+		chat, ok, err := h.deps.Store.Chat(jid)
+		if errors.Is(err, store.ErrLocked) {
+			return nil, err
+		}
+		if err == nil && ok {
 			row.Name, row.Known = chat.Name, true
 		}
 		out = append(out, row)
 	}
-	return out
+	return out, nil
 }
 
 // handleScopeAdd takes either a mode change or a chat to allow. Adding a

@@ -517,7 +517,9 @@ async function loadOlder() {
     }
     chat.moreOlder = Boolean(page.more);
   } catch (e) {
-    // leave moreOlder set so a later scroll retries
+    // leave moreOlder set so a later scroll retries; a lock replaces the
+    // pane, since nothing on it may be shown any more either
+    if (e.body && e.body.locked && currentChat === chat) empty(document.getElementById("messages-list"), errorMessage(e));
   } finally {
     chat.loadingOlder = false;
   }
@@ -582,7 +584,7 @@ async function openChat(jid, name, isGroup) {
     currentChat.lastDay = renderMessages(name, page.messages, isGroup, true);
   } catch (e) {
     currentChat = null;
-    empty(document.getElementById("messages-list"), "Couldn't load messages.");
+    empty(document.getElementById("messages-list"), e.body && e.body.locked ? errorMessage(e) : "Couldn't load messages.");
   }
 }
 
@@ -603,7 +605,7 @@ async function jumpTo(jid, id, name, isGroup) {
     requestAnimationFrame(() => requestAnimationFrame(() => hit.scrollIntoView({ block: "center" })));
   } catch (e) {
     currentChat = null;
-    empty(list, "Couldn't open that message.");
+    empty(list, e.body && e.body.locked ? errorMessage(e) : "Couldn't open that message.");
   }
 }
 
@@ -826,7 +828,7 @@ function runSearch(immediate) {
     if (search.scope === "chat" && currentChat) url += "&chat=" + encodeURIComponent(currentChat.jid);
     let rows;
     try { rows = await api(url); } catch (e) {
-      if (seq === search.seq) empty(list, "Search failed. Try again.");
+      if (seq === search.seq) empty(list, e.body && e.body.locked ? errorMessage(e) : "Search failed. Try again.");
       return;
     }
     if (seq !== search.seq) return;

@@ -101,7 +101,11 @@ func (h *Handler) handlePairLogout(w http.ResponseWriter, r *http.Request) {
 		h.writeJSON(w, http.StatusConflict, map[string]string{"error": "not paired"})
 		return
 	}
-	if err := h.deps.Bridge.Logout(r.Context()); err != nil {
+	// On the process context, not the request's: once WhatsApp has accepted
+	// the unlink, the local delete and wipe must finish even if the browser
+	// has gone away, or the process would keep serving an account WhatsApp
+	// no longer links it to.
+	if err := h.deps.Bridge.Logout(h.deps.Ctx); err != nil {
 		h.writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()}) // bridge errors are category-only by contract
 		return
 	}

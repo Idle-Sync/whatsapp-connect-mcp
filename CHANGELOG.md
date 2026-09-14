@@ -31,7 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Settings — the trust list, readable-chat allowlist and pending scheduled
   sends — are kept for the next pairing. Re-pairing the same number
   therefore starts with an empty history; the phone sends the recent part
-  back at link time and `fetch_older_messages` asks it for the rest.
+  back at link time and `fetch_older_messages` asks it for the rest. A
+  `poll_new_messages` cursor issued before the wipe is refused as stale
+  afterwards (omit it to start from now) rather than answering "no new
+  messages" until the fresh store grows past it.
 
 ## [0.3.9] - 2026-09-10
 

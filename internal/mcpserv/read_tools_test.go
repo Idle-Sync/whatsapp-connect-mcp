@@ -1063,6 +1063,7 @@ func TestPollNewMessagesBootstrapReturnsWatermarkOnly(t *testing.T) {
 
 func TestPollNewMessagesReturnsRowsAfterCursor(t *testing.T) {
 	st := &fakeStore{
+		latestRowIDRet: 1 << 30, // the cursors below are all live ones
 		afterRowsRet: []store.MessageRow{
 			{ChatJID: "c@g.us", ID: "N1", SenderName: "Alice", TS: 900, Kind: "text", Text: "hello"},
 		},
@@ -1101,6 +1102,7 @@ func TestPollNewMessagesRejectsBadCursor(t *testing.T) {
 // With a timeout, the handler keeps checking until rows appear.
 func TestPollNewMessagesLongPollReleasesOnArrival(t *testing.T) {
 	st := &fakeStore{
+		latestRowIDRet:      1 << 30,
 		afterRowsEmptyCalls: 2, // empty twice, then the message "arrives"
 		afterRowsRet:        []store.MessageRow{{ChatJID: "c@g.us", ID: "N2", SenderName: "Bob", TS: 901, Kind: "text", Text: "finally"}},
 		afterRowsNext:       88,
@@ -1120,7 +1122,7 @@ func TestPollNewMessagesLongPollReleasesOnArrival(t *testing.T) {
 }
 
 func TestPollNewMessagesLongPollTimesOutEmpty(t *testing.T) {
-	st := &fakeStore{afterRowsEmptyCalls: 1 << 30}
+	st := &fakeStore{afterRowsEmptyCalls: 1 << 30, latestRowIDRet: 1 << 30}
 	d := &toolDeps{st: st, live: &fakeLive{}, pollEvery: 10 * time.Millisecond}
 
 	start := time.Now()
@@ -1138,7 +1140,7 @@ func TestPollNewMessagesLongPollTimesOutEmpty(t *testing.T) {
 }
 
 func TestPollNewMessagesPassesFiltersThrough(t *testing.T) {
-	st := &fakeStore{}
+	st := &fakeStore{latestRowIDRet: 1 << 30}
 	d := &toolDeps{st: st, live: &fakeLive{}}
 
 	_, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{
@@ -1267,5 +1269,26 @@ func TestListMessagesRendersTimestampsInRequestedTZ(t *testing.T) {
 	}
 	if !strings.Contains(resultText(t, result), "2026-08-18T18:04:56+05:30") {
 		t.Fatalf("rows = %q, want the timestamp rendered in IST", resultText(t, result))
+	}
+}
+
+// A cursor beyond the store's latest row came from a store that has since
+// been wiped and re-created (a logout, then a re-pairing); replaying it
+// would report "no new messages" indefinitely. It is refused instead.
+func TestPollNewMessagesRejectsCursorFromAWipedStore(t *testing.T) {
+	st := &fakeStore{latestRowIDRet: 41}
+	d := &toolDeps{st: st, live: &fakeLive{}}
+
+	_, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "48213"})
+	if err == nil || !strings.Contains(err.Error(), "stale cursor") {
+		t.Fatalf("error = %v, want a stale-cursor error", err)
+	}
+	if st.afterRowIDCalls != 0 {
+		t.Fatal("a stale cursor must be refused before any message query")
+	}
+
+	// A cursor at the watermark is fine — that is the steady state.
+	if _, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "41"}); err != nil {
+		t.Fatalf("cursor at the watermark: %v", err)
 	}
 }

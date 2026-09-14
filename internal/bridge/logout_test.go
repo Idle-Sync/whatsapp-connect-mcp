@@ -7,7 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/mediapath"
 )
@@ -172,5 +175,96 @@ func TestConnectedRemembersInProcessPairing(t *testing.T) {
 	b.handleEvent(&events.Connected{})
 	if got, want := b.pairedJID, "15551234567@s.whatsapp.net"; got != want {
 		t.Fatalf("pairedJID after Connected = %q, want %q", got, want)
+	}
+}
+
+// TestKeepAliveRestoredUnlocksReads: a single missed ping drops the state
+// to connecting without whatsmeow dropping the socket, and the ping that
+// answers next brings only KeepAliveRestored — no Connected. Ready must
+// follow it back, or one Wi-Fi hiccup locks every read until a restart.
+func TestKeepAliveRestoredUnlocksReads(t *testing.T) {
+	b, _ := newTestBridge(t)
+	b.handleEvent(&events.Connected{})
+	b.handleEvent(&events.KeepAliveTimeout{})
+	if b.Ready() {
+		t.Fatal("Ready after a keepalive timeout")
+	}
+	b.handleEvent(&events.KeepAliveRestored{})
+	if !b.Ready() {
+		t.Fatal("not Ready after the keepalive was restored")
+	}
+
+	// Only the keepalive path is undone: a real disconnect, or a logout,
+	// is not reversed by a stray restored event.
+	b.handleEvent(&events.Disconnected{})
+	b.handleEvent(&events.KeepAliveRestored{})
+	if b.Ready() {
+		t.Fatal("KeepAliveRestored overrode a real disconnect")
+	}
+	b.handleEvent(&events.LoggedOut{})
+	b.handleEvent(&events.KeepAliveRestored{})
+	if b.Ready() {
+		t.Fatal("KeepAliveRestored overrode a logout")
+	}
+}
+
+// TestIngestPausedAfterLogoutUntilRepaired: writes arriving after a logout
+// (a history-sync batch still mid-flight on another goroutine) must be
+// dropped rather than land in whatever store the bridge is pointed at
+// next; a new pairing lets writes through again. A plain disconnect
+// pauses nothing.
+func TestIngestPausedAfterLogoutUntilRepaired(t *testing.T) {
+	b, fake := newTestBridge(t)
+	msg := func() *events.Message {
+		return messageEvent(dmSource(false), "Alice", &waE2E.Message{Conversation: proto.String("hi")})
+	}
+
+	b.handleEvent(&events.Disconnected{})
+	b.handleEvent(msg())
+	if len(fake.messages) != 1 {
+		t.Fatalf("a disconnect dropped a write: %d messages stored, want 1", len(fake.messages))
+	}
+
+	b.handleEvent(&events.LoggedOut{})
+	b.handleEvent(msg())
+	if len(fake.messages) != 1 {
+		t.Fatalf("a write after the logout was stored: %d messages, want still 1", len(fake.messages))
+	}
+
+	pairContainer(t, b)
+	if err := b.ReloadDevice(context.Background()); err != nil {
+		t.Fatalf("ReloadDevice: %v", err)
+	}
+	b.handleEvent(msg())
+	if len(fake.messages) != 2 {
+		t.Fatalf("a write after re-pairing was dropped: %d messages, want 2", len(fake.messages))
+	}
+}
+
+// TestOnPairedFiresOnceForEachNewPairing: the paired hook is what points
+// the store back at the account after a wipe, so it must fire for a
+// pairing noticed from the device store (setup in another process), for
+// one completed in this process (identity filled in, then Connected), and
+// again after a logout — but not for every Connected on the same pairing.
+func TestOnPairedFiresOnceForEachNewPairing(t *testing.T) {
+	b, _ := newTestBridge(t)
+	var paired []string
+	b.OnPaired(func(own string) { paired = append(paired, own) })
+
+	pairContainer(t, b)
+	if err := b.ReloadDevice(context.Background()); err != nil {
+		t.Fatalf("ReloadDevice: %v", err)
+	}
+	b.handleEvent(&events.Connected{})
+	b.handleEvent(&events.Connected{}) // a reconnect on the same pairing
+	if want := []string{"15551234567@s.whatsapp.net"}; len(paired) != 1 || paired[0] != want[0] {
+		t.Fatalf("paired hook calls = %v, want exactly %v", paired, want)
+	}
+
+	b.handleEvent(&events.LoggedOut{})
+	b.wa().Store.ID = &types.JID{User: "15551234567", Server: types.DefaultUserServer} // in-process re-pair
+	b.handleEvent(&events.Connected{})
+	if len(paired) != 2 {
+		t.Fatalf("paired hook calls after a logout and re-pair = %v, want two", paired)
 	}
 }

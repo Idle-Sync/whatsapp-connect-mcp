@@ -83,6 +83,16 @@ func (b *Bridge) handleEvent(raw any) {
 		b.noteDisconnect("keepalive_timeout")
 		b.setState(stConnecting)
 		_, _ = fmt.Fprintln(b.diag, "whatsapp: server stopped answering keepalives — reconnecting")
+	case *events.KeepAliveRestored:
+		// A ping answered again on the same authenticated socket: whatsmeow
+		// only forces a reconnect (and so a fresh Connected) after three
+		// minutes of failures, so a single missed ping would otherwise
+		// leave the state — and every read, through Ready — stuck. Only
+		// the keepalive path is undone here: a state reached by any other
+		// route (a real disconnect, a logout) has its own way back.
+		if connState(b.state.Load()) == stConnecting && b.LastDisconnect() == "keepalive_timeout" {
+			b.setState(stConnected)
+		}
 	case *events.ConnectFailure:
 		b.noteDisconnect("connect_failure")
 		b.setState(stOffline)

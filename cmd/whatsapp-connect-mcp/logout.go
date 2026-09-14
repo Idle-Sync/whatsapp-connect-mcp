@@ -74,11 +74,21 @@ func runLogout(args []string) int {
 		return 1
 	}
 	defer func() { _ = br.Close() }()
+	// The wipe's outcome decides this command's: "logged out" with the
+	// data still on disk would be the one thing this must never claim.
+	var wipeErr error
 	br.OnLoggedOut(func(own string) {
-		if err := wipeAccount(dataDir, own, st, os.Stdout); err != nil {
-			fmt.Fprintf(os.Stderr, "logout: %v\n", err)
-		}
+		wipeErr = wipeAccount(dataDir, own, st, os.Stdout)
 	})
+	finish := func() int {
+		if wipeErr != nil {
+			fmt.Fprintf(os.Stderr, "logout: WhatsApp no longer lists this device, but its stored data could not all be deleted: %v\n", wipeErr)
+			return 1
+		}
+		fmt.Println("logged out — WhatsApp no longer lists this device and its stored data is gone;")
+		fmt.Println("run `whatsapp-connect-mcp setup` (or the dashboard's Pair tab) to pair again")
+		return 0
+	}
 
 	if br.NeedsPairing() {
 		fmt.Fprintln(os.Stderr, "logout: this install is not paired — nothing to unlink")
@@ -107,6 +117,13 @@ func runLogout(args []string) int {
 	// finish rather than firing it into a still-connecting socket.
 	deadline := time.Now().Add(loginWait)
 	for !br.LoggedIn() {
+		// The phone already logged this device out while nothing was
+		// running: WhatsApp refused the login, the bridge has unpaired
+		// itself and the wipe has run. That is the outcome asked for.
+		if br.NeedsPairing() {
+			fmt.Println("WhatsApp had already logged this device out")
+			return finish()
+		}
 		if time.Now().After(deadline) {
 			fmt.Fprintln(os.Stderr, "logout: could not authenticate within 20s — check the connection and retry")
 			return 1
@@ -126,7 +143,5 @@ func runLogout(args []string) int {
 		fmt.Fprintf(os.Stderr, "logout: %v\n", err)
 		return 1
 	}
-	fmt.Println("logged out — WhatsApp no longer lists this device and its stored data is gone;")
-	fmt.Println("run `whatsapp-connect-mcp setup` (or the dashboard's Pair tab) to pair again")
-	return 0
+	return finish()
 }
