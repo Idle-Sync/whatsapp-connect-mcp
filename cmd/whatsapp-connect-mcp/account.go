@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -84,12 +85,15 @@ func wipeAccount(dataDir, ownJID string, st attachable, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	pending, err := accounts.For(dataDir, "")
-	if err != nil {
-		return err
-	}
-	if err := st.Attach(pending.Messages()); err != nil {
-		return fmt.Errorf("release the account's message store: %w", err)
+	// The store is released first so the database can be deleted, but the
+	// wipe runs whether or not that worked: an attach that fails must not
+	// leave the media and the backups (full copies of the database) in
+	// place — the reads are locked either way, and every failure is named.
+	var failures []error
+	if pending, err := accounts.For(dataDir, ""); err != nil {
+		failures = append(failures, err)
+	} else if err := st.Attach(pending.Messages()); err != nil {
+		failures = append(failures, fmt.Errorf("release the account's message store: %w", err))
 	}
 	removed, err := accounts.Wipe(acct)
 	if len(removed) > 0 {
@@ -97,7 +101,10 @@ func wipeAccount(dataDir, ownJID string, st attachable, out io.Writer) error {
 			strings.Join(removed, ", "))
 	}
 	if err != nil {
-		return fmt.Errorf("%w — run `whatsapp-connect-mcp reset` to finish removing the account's data", err)
+		failures = append(failures, err)
+	}
+	if len(failures) > 0 {
+		return fmt.Errorf("%w — run `whatsapp-connect-mcp reset` to finish removing the account's data", errors.Join(failures...))
 	}
 	return nil
 }

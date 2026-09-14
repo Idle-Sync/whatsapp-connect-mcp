@@ -135,6 +135,12 @@ type Bridge struct {
 	ingestPaused atomic.Bool
 	unservable   atomic.Bool
 
+	// keepAliveLocked records that the lock in force was raised by missed
+	// keepalives — the one lock a restored keepalive may lift. Cleared by
+	// every other state change, so a stale KeepAliveRestored from an old
+	// socket cannot lift a lock raised by a disconnect or a new Connect.
+	keepAliveLocked atomic.Bool
+
 	// onLoggedOut runs once per logout, server- or user-initiated, with the
 	// account that was logged out. See OnLoggedOut. onPaired runs whenever
 	// the remembered account changes to a new one. See OnPaired.
@@ -284,17 +290,31 @@ func (p *pausedIngest) FoldLIDs(resolve func(lid string) string) (store.FoldStat
 // and PairQR can ever double-dispatch events.
 func (b *Bridge) setClient(device *waStore.Device) {
 	c := whatsmeow.NewClient(device, waLog.Noop)
-	id := c.AddEventHandler(b.handleEvent)
+	// The handler acts only while c is still the bridge's client. A client
+	// swapped out by a logout re-init keeps dispatching from its own
+	// goroutines (a late LoggedOut from the old stream, say) and must not
+	// reach the bridge's new pairing. The removal below is the tidy-up;
+	// this check is the guarantee, because the removal cannot be done
+	// here and now: whatsmeow holds its handler lock for the whole of a
+	// dispatch, setClient runs inside one (a logout's re-init), and
+	// RemoveEventHandler takes that lock — a deadlock, as whatsmeow's own
+	// doc warns.
+	id := c.AddEventHandler(func(evt any) {
+		if b.wa() != c {
+			return
+		}
+		b.handleEvent(evt)
+	})
 
 	b.clientMu.Lock()
-	if b.client != nil {
-		// The replaced client must not reach this bridge again.
-		b.client.RemoveEventHandler(b.handlerID)
-	}
+	old, oldID := b.client, b.handlerID
 	b.client = c
 	b.handlerID = id
 	b.handlerRegistrations++
 	b.clientMu.Unlock()
+	if old != nil {
+		go old.RemoveEventHandler(oldID)
+	}
 	if device.ID != nil {
 		b.remember(device.ID.ToNonAD().String())
 	}
@@ -328,6 +348,10 @@ func (b *Bridge) remember(own string) {
 		err := hook(own)
 		b.unservable.Store(err != nil)
 		if err != nil {
+			// Set, not merely left alone: a run that started unpaired was
+			// never paused, and the pairing it cannot serve is about to
+			// send its history.
+			b.ingestPaused.Store(true)
 			_, _ = fmt.Fprintf(b.diag, "whatsapp: paired, but this account cannot be served by this run (%v) — nothing is stored until the server is restarted\n", err)
 		}
 	}
@@ -368,7 +392,11 @@ func (b *Bridge) OnPaired(fn func(ownJID string) error) {
 // the auto-reconnect runs: a machine that lost its network would otherwise
 // go on serving stored messages with nothing confirming they may be read.
 func (b *Bridge) Ready() bool {
-	return connState(b.state.Load()) == stConnected
+	// An authenticated socket for an account this run cannot serve (the
+	// paired hook refused it, or its store could not be attached) is not
+	// ready either: the store is still the pending one, and reads against
+	// it would answer "no messages" for an account that has plenty.
+	return connState(b.state.Load()) == stConnected && !b.unservable.Load()
 }
 
 // OnLoggedOut registers fn to run when this bridge is logged out, whether
@@ -409,6 +437,7 @@ func (b *Bridge) loggedOut() error {
 	// written on another goroutine must find its remaining writes dropped,
 	// not landing in the store the wipe points at next.
 	b.ingestPaused.Store(true)
+	b.unservable.Store(false) // the next pairing's hook decides afresh
 	b.noteDisconnect("logged_out")
 	b.setState(stUnpaired)
 	if own == "" {
@@ -739,12 +768,17 @@ func (b *Bridge) Logout(ctx context.Context) error {
 	if err := b.wa().Logout(ctx); err != nil {
 		// whatsmeow's Logout is two steps: the unlink request, then the
 		// local device delete. A failure in the first means nothing
-		// changed anywhere. A failure in the second means WhatsApp has
+		// changed anywhere; a failure in the second means WhatsApp has
 		// already unlinked this device — it is logged out, whatever the
 		// local store says — so the logout must be seen through here
 		// rather than reported as if it had not happened: loggedOut's own
-		// purge deletes the device row the failed step did not.
-		if !strings.Contains(err.Error(), "deleting data from store") {
+		// purge deletes the device row the failed step did not. whatsmeow
+		// exports no sentinel for either step, so the first is recognised
+		// by its sentinels-before-sending and its wording, and anything
+		// else is taken as "unlinked": the direction in which a wrong
+		// guess costs data on this machine, never data left behind.
+		if errors.Is(err, whatsmeow.ErrNotLoggedIn) || errors.Is(err, whatsmeow.ErrClientIsNil) ||
+			strings.Contains(err.Error(), "sending logout request") {
 			return b.waErr("log out", err)
 		}
 		_, _ = fmt.Fprintln(b.diag, "whatsapp: unlinked on WhatsApp's servers, but the local session delete failed — finishing the logout locally")

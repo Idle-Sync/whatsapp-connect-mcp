@@ -75,7 +75,7 @@ func TestContentReadsSayLockedNotEmpty(t *testing.T) {
 		d.Store = &lockedStore{}
 		d.Bridge = &fakeBridge{status: bridge.Status{State: "offline"}}
 	})
-	for _, path := range []string{"/api/chats?limit=5", "/api/search?q=hello"} {
+	for _, path := range []string{"/api/chats?limit=5", "/api/search?q=hello", "/api/avatar?jid=x@s.whatsapp.net"} {
 		w := lockedGet(t, path, h, cookie)
 		if w.Code != http.StatusServiceUnavailable {
 			t.Errorf("%s with a locked store = %d, want 503; body %s", path, w.Code, w.Body.String())

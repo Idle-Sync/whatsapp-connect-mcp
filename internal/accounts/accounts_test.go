@@ -172,8 +172,9 @@ func TestCurrentIgnoresAnUninitialisedSession(t *testing.T) {
 }
 
 // A logout wipes what the account received — messages, media, snapshots —
-// and keeps what the human wrote: settings and pending sends. Anything
-// absent is skipped rather than failed.
+// and what would act for it later — scheduled sends, session trust grants
+// — and keeps the human's settings. Anything absent is skipped rather than
+// failed.
 func TestWipeDeletesReceivedDataAndKeepsSettings(t *testing.T) {
 	dir := t.TempDir()
 	p, err := For(dir, "918100466743@s.whatsapp.net")
@@ -198,18 +199,17 @@ func TestWipeDeletesReceivedDataAndKeepsSettings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Wipe: %v", err)
 	}
-	if want := []string{"messages.db", "messages.db-wal", "messages.db-shm", "media", "backups"}; strings.Join(removed, ",") != strings.Join(want, ",") {
+	want := []string{"messages.db", "messages.db-wal", "messages.db-shm", "media", "backups", "schedules.json", "session-trust"}
+	if strings.Join(removed, ",") != strings.Join(want, ",") {
 		t.Fatalf("removed = %v, want %v", removed, want)
 	}
-	for _, gone := range []string{"messages.db", "messages.db-wal", "messages.db-shm", "media", "backups"} {
+	for _, gone := range want {
 		if _, err := os.Lstat(filepath.Join(p.Dir, gone)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s survives the wipe (stat err = %v)", gone, err)
 		}
 	}
-	for _, kept := range []string{"account.json", "schedules.json", "session-trust"} {
-		if _, err := os.Lstat(filepath.Join(p.Dir, kept)); err != nil {
-			t.Errorf("%s did not survive the wipe: %v", kept, err)
-		}
+	if _, err := os.Lstat(filepath.Join(p.Dir, "account.json")); err != nil {
+		t.Errorf("account.json did not survive the wipe: %v", err)
 	}
 
 	// Nothing left to wipe is not an error.

@@ -82,6 +82,7 @@ func (b *Bridge) handleEvent(raw any) {
 	case *events.Disconnected:
 		b.noteDisconnect("disconnected")
 		b.setState(stConnecting)
+		b.keepAliveLocked.Store(false) // this lock is the socket's, not the keepalives'
 		_, _ = fmt.Fprintln(b.diag, "whatsapp: connection lost — reconnecting automatically")
 	case *events.KeepAliveTimeout:
 		// One unanswered ping is a blip: whatsmeow keeps the socket and
@@ -91,17 +92,18 @@ func (b *Bridge) handleEvent(raw any) {
 		// a NAT that dropped the flow: whatsmeow forces its own reconnect
 		// after three minutes of misses and dispatches no Disconnected for
 		// it, so waiting for that would leave the store open the whole way.
-		if evt.ErrorCount >= keepAliveMissesToLock {
+		if evt.ErrorCount >= keepAliveMissesToLock && connState(b.state.Load()) == stConnected {
 			b.noteDisconnect("keepalive_timeout")
 			b.setState(stConnecting)
+			b.keepAliveLocked.Store(true)
 			_, _ = fmt.Fprintf(b.diag, "whatsapp: server has not answered %d keepalives — reads locked until it does or the connection is remade\n", evt.ErrorCount)
 		}
 	case *events.KeepAliveRestored:
 		// A ping answered again on the same authenticated socket — no
-		// Connected will follow, so this is the way back. Only the
-		// keepalive path is undone: a state reached by any other route (a
-		// real disconnect, a logout) has its own way back.
-		if connState(b.state.Load()) == stConnecting && b.LastDisconnect() == "keepalive_timeout" {
+		// Connected will follow, so this is the way back. Only the lock the
+		// keepalives raised is lifted: one raised since by any other route
+		// (a real disconnect, a new Connect, a logout) cleared the flag.
+		if b.keepAliveLocked.CompareAndSwap(true, false) && connState(b.state.Load()) == stConnecting {
 			b.setState(stConnected)
 		}
 	case *events.PairSuccess:

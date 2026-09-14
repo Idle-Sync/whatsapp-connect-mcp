@@ -158,10 +158,11 @@ type cancelScheduledInput struct {
 	ID string `json:"id" jsonschema:"Id of the pending schedule to cancel, as returned by schedule_send or list_scheduled."`
 }
 
+// cancelScheduled is deliberately not locked with the store: it reads no
+// content, and a send the human wants stopped must be stoppable while a
+// connection blip has reads locked — the runner that would fire it is not
+// locked either.
 func (d *schedDeps) cancelScheduled(_ context.Context, _ *mcp.CallToolRequest, in cancelScheduledInput) (*mcp.CallToolResult, any, error) {
-	if err := refuseWhileLocked(d.st); err != nil {
-		return nil, nil, err
-	}
 	removed, err := d.sched.Remove(in.ID)
 	if err != nil {
 		return nil, nil, err

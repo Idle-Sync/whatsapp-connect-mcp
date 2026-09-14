@@ -38,6 +38,10 @@ import (
 // requests to finish once a shutdown signal arrives.
 const httpShutdownTimeout = 5 * time.Second
 
+// restartGrace is how long serve keeps running after a pairing it cannot
+// serve, so the pairing handshake concludes and the dashboard can say so.
+const restartGrace = 3 * time.Second
+
 // runServe implements the "serve" subcommand: it opens the config, message
 // store, and WhatsApp bridge, wires the send gate and MCP server, then runs
 // the server over stdio (default) or streamable HTTP (--http addr) until
@@ -156,7 +160,12 @@ func runServe(args []string) int {
 		if changed, msg := accountChanged(ownJID, own); changed {
 			fmt.Fprintln(os.Stderr, "serve: "+msg)
 			restartNeeded.Store(true)
-			endRun()
+			// Not at once: this hook runs from inside the pairing itself,
+			// and the dashboard's pairing runs on the context being ended.
+			// A moment's grace lets the handshake conclude and the page
+			// report "paired" rather than a failure for a pairing WhatsApp
+			// has in fact completed.
+			time.AfterFunc(restartGrace, endRun)
 			return errors.New("restart required")
 		}
 		return attachAccount(dataDir, own, st, os.Stderr)
@@ -213,12 +222,18 @@ func runServe(args []string) int {
 
 	// A logout, from the phone or from here, deletes the account's stored
 	// data outright — and with it every pending draft and scheduled send,
-	// whose previews name its contacts and quote its text.
+	// whose previews name its contacts and quote its text, and whatever
+	// the dashboard cached about the account. The dashboard is built
+	// later, in the http branch, hence the pointer.
+	var dash atomic.Pointer[dashboard.Handler]
 	br.OnLoggedOut(func(own string) {
 		g.ClearDrafts()
 		schedGate.ClearDrafts()
 		if err := schedStore.Clear(); err != nil {
 			fmt.Fprintf(os.Stderr, "serve: clear scheduled sends after the logout: %v\n", err)
+		}
+		if d := dash.Load(); d != nil {
+			d.ForgetAccount()
 		}
 		if err := wipeAccount(dataDir, own, st, os.Stderr); err != nil {
 			fmt.Fprintf(os.Stderr, "serve: %v\n", err)
@@ -263,7 +278,7 @@ func runServe(args []string) int {
 			}, os.Stderr, connectRetryMin, connectRetryMax)
 		}()
 
-		dash := dashboard.New(dashboard.Deps{
+		dashH := dashboard.New(dashboard.Deps{
 			Ctx: ctx, Store: st, Bridge: br, Gate: g, Sched: schedStore,
 			DataDir: dataDir, AccountDir: acct.Dir, Token: token, Version: version.String(),
 			Home: home, BinaryPath: binaryPath, HTTPURL: clientURL(*httpAddr),
@@ -276,7 +291,8 @@ func runServe(args []string) int {
 				})
 			},
 		})
-		return exitCode(runHTTP(ctx, server, dash, *httpAddr, token, os.Stderr))
+		dash.Store(dashH)
+		return exitCode(runHTTP(ctx, server, dashH, *httpAddr, token, os.Stderr))
 	}
 
 	// stdio keeps the blocking behavior: one client, no dashboard, no

@@ -28,15 +28,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   message database, downloaded media and backup snapshots are deleted from
   this machine, and the rows whatsmeow's own logout leaves in the session
   store (privacy tokens naming each contact, the LID map) are emptied.
-  Pending drafts and scheduled sends are discarded with it; settings — the
+  Pending drafts and scheduled sends, session trust grants and the
+  dashboard's cached contact photos are discarded with it; settings — the
   trust list and readable-chat allowlist — are kept for the next pairing. Re-pairing the same number
   therefore starts with an empty history; the phone sends the recent part
   back at link time and `fetch_older_messages` asks it for the rest.
   `poll_new_messages` cursors now carry the store's identity, so a cursor
   issued before the wipe is refused as stale afterwards (omit it to start
   from now) rather than answering "no new messages" against a store that
-  numbers rows from one again; a cursor from before this version still
-  works. Pairing into a running server — a first pairing, or a different
+  numbers rows from one again; a cursor from before this version is
+  refused once for the same reason, since it carries no identity to check. Pairing into a running server — a first pairing, or a different
   number — stops it with a failing status so that it comes back bound to
   that account's directory from the start; a background service restarts
   it by itself (run `serve` again by hand otherwise). Re-pairing the same

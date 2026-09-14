@@ -775,12 +775,21 @@ func (d *toolDeps) pollNewMessages(ctx context.Context, req *mcp.CallToolRequest
 		return nil, nil, errors.New("use tail only on the first call, without a cursor")
 	}
 
+	// gen is the generation every cursor rendered below is stamped with:
+	// the one a given cursor was checked against, or the store's current
+	// one for a position minted here. Never re-read later — a store
+	// replaced mid-poll must not have its generation stamped onto a
+	// position that belonged to the old one.
 	var cursor int64
+	var gen string
 	switch {
 	case in.Tail > 0:
 		// Tail mode: position the cursor so the newest N messages return
 		// immediately — "show me the latest" without a second call.
 		var err error
+		if gen, err = d.st.Generation(); err != nil {
+			return nil, nil, err
+		}
 		cursor, err = d.st.TailRowID(in.ChatJID, in.IncludeOwn, in.Tail)
 		if err != nil {
 			return nil, nil, err
@@ -788,29 +797,21 @@ func (d *toolDeps) pollNewMessages(ctx context.Context, req *mcp.CallToolRequest
 	case in.Cursor == "":
 		// No cursor: anchor at the current watermark and return it — "watch
 		// from now" — without reporting anything that already happened.
-		watermark, err := d.st.LatestRowID()
+		gen, err := d.st.Generation()
 		if err != nil {
 			return nil, nil, err
 		}
-		gen, err := d.st.Generation()
+		watermark, err := d.st.LatestRowID()
 		if err != nil {
 			return nil, nil, err
 		}
 		return textResult("watching from now — pass next_cursor back to receive what arrives after this point\nnext_cursor: " + encodeCursor(gen, watermark)), nil, nil
 	default:
 		var err error
-		cursor, err = d.decodeCursor(in.Cursor)
+		cursor, gen, err = d.decodeCursor(in.Cursor)
 		if err != nil {
 			return nil, nil, err
 		}
-	}
-
-	// The generation every cursor rendered below is stamped with. Read
-	// once, here: a store replaced mid-poll must not have its generation
-	// stamped onto a position that belonged to the old one.
-	gen, err := d.st.Generation()
-	if err != nil {
-		return nil, nil, err
 	}
 
 	pollEvery := d.pollEvery
@@ -913,27 +914,28 @@ func encodeCursor(gen string, rowID int64) string {
 var errUnstampedCursor = errors.New("cursor format changed — omit cursor to start from now (this server now stamps cursors with its store's identity)")
 
 // decodeCursor parses what encodeCursor rendered: the cursor must carry
-// this store's generation, and then names a row id.
-func (d *toolDeps) decodeCursor(cursor string) (int64, error) {
+// this store's generation, and then names a row id. It returns the
+// generation it checked against, for the caller to stamp results with.
+func (d *toolDeps) decodeCursor(cursor string) (rowID int64, gen string, err error) {
 	i := strings.IndexByte(cursor, ':')
 	if i < 0 {
 		if _, err := strconv.ParseInt(cursor, 10, 64); err == nil {
-			return 0, errUnstampedCursor
+			return 0, "", errUnstampedCursor
 		}
-		return 0, errInvalidCursor
+		return 0, "", errInvalidCursor
 	}
-	gen, err := d.st.Generation()
+	gen, err = d.st.Generation()
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	if cursor[:i] != gen {
-		return 0, errStaleCursor
+		return 0, "", errStaleCursor
 	}
-	rowID, err := strconv.ParseInt(cursor[i+1:], 10, 64)
+	rowID, err = strconv.ParseInt(cursor[i+1:], 10, 64)
 	if err != nil || rowID < 0 {
-		return 0, errInvalidCursor
+		return 0, "", errInvalidCursor
 	}
-	return rowID, nil
+	return rowID, gen, nil
 }
 
 var errInvalidCursor = errors.New("invalid cursor — pass the next_cursor value from a previous poll_new_messages call, or omit it to start from now")

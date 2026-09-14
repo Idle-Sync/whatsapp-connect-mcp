@@ -225,22 +225,26 @@ func TestKeepAliveMissesLockAfterTwo(t *testing.T) {
 	}
 }
 
-// TestPairedHookRefusalKeepsIngestPaused: when the paired hook cannot
-// serve the account (serve stops for a restart), nothing may be written —
-// the store is still pointed at the pending file.
-func TestPairedHookRefusalKeepsIngestPaused(t *testing.T) {
-	b, fake, settle := loggedOutBridge(t)
+// TestPairedHookRefusalPausesIngestAndLocksReads: when the paired hook
+// cannot serve the account (serve stops for a restart), nothing may be
+// written — the store is still pointed at the pending file — and nothing
+// may be read from that file either, connected or not. A run that started
+// unpaired was never paused before, so the refusal must pause it itself.
+func TestPairedHookRefusalPausesIngestAndLocksReads(t *testing.T) {
+	b, fake := newTestBridge(t) // started unpaired: ingest never paused
 	b.OnPaired(func(string) error { return errors.New("restart required") })
-	b.handleEvent(&events.LoggedOut{})
-	settle()
 
 	jid := types.JID{User: "15551234567", Server: types.DefaultUserServer}
 	b.wa().Store.ID = &jid
 	b.handleEvent(&events.PairSuccess{ID: jid})
-	b.handleEvent(&events.Connected{})
 	b.handleEvent(messageEvent(dmSource(false), "Alice", &waE2E.Message{Conversation: proto.String("hi")}))
+	b.handleEvent(&events.Connected{})
+	b.handleEvent(messageEvent(dmSource(false), "Alice", &waE2E.Message{Conversation: proto.String("again")}))
 	if len(fake.messages) != 0 {
 		t.Fatalf("%d messages stored after the paired hook refused the account, want 0", len(fake.messages))
+	}
+	if b.Ready() {
+		t.Fatal("Ready while the paired account cannot be served — reads would answer from the pending store")
 	}
 }
 
@@ -261,9 +265,12 @@ func TestReplacedClientCannotReachTheBridge(t *testing.T) {
 	if b.wa() == old {
 		t.Fatal("precondition: the logout did not replace the client")
 	}
+	// The removal is asynchronous (whatsmeow's handler lock is held for
+	// the dispatch setClient runs inside), so give it a moment; the
+	// handler's own is-this-still-my-client check covers the gap.
 	// RemoveEventHandler reports whether a registration was found — false
-	// here means setClient already took the bridge's handler off the old
-	// client, so nothing it dispatches from now on can reach handleEvent.
+	// means the bridge's handler is already off the old client.
+	time.Sleep(100 * time.Millisecond)
 	if old.RemoveEventHandler(oldID) {
 		t.Fatal("the replaced client still had the bridge's handler registered")
 	}

@@ -199,19 +199,18 @@ func Current(dataDir string) (string, error) {
 	return jid.String, nil
 }
 
-// Wipe deletes everything an account received from WhatsApp: its message
-// database (with SQLite's sidecar files), its downloaded media, and the
-// snapshots under its backups directory. It runs when the account is
-// logged out — from the phone or from here — so that a device WhatsApp no
-// longer trusts holds nothing of what it was trusted with.
+// Wipe deletes everything an account received from WhatsApp — its message
+// database (with SQLite's sidecar files), its downloaded media, the
+// snapshots under its backups directory — and what would act on its
+// behalf later: pending scheduled sends and process-scoped trust grants.
+// It runs when the account is logged out — from the phone or from here —
+// so that a device WhatsApp no longer trusts holds nothing of what it was
+// trusted with.
 //
 // What stays is the local human's own settings: the trust list and
-// readable-chat allowlist (account.json). Pending scheduled sends are the
-// server's to clear (serve does, at the same moment: they name contacts
-// and quote message text, and belong to an account that is no longer
-// linked). Re-pairing the same number finds its settings as they were and
-// its history empty; the phone fills the recent part of it back in, and
-// fetch_older_messages the rest.
+// readable-chat allowlist (account.json). Re-pairing the same number finds
+// its settings as they were and its history empty; the phone fills the
+// recent part of it back in, and fetch_older_messages the rest.
 //
 // The caller must have released the message database first (Store.Attach
 // to another file): Windows will not delete a file a handle is open on,
@@ -248,6 +247,16 @@ func Wipe(p Paths) (removed []string, err error) {
 			continue
 		}
 		removed = append(removed, filepath.Base(dir))
+	}
+	// Pending scheduled sends (recipient and full text of each) and the
+	// process-scoped trust grants (who may be sent to unconfirmed): both
+	// are this account's, and both would act on a re-pairing otherwise.
+	for _, path := range []string{p.Schedules(), p.SessionTrust()} {
+		if err := removeRetrying(removeFile, path, deadline); err == nil {
+			removed = append(removed, filepath.Base(path))
+		} else if !errors.Is(err, os.ErrNotExist) {
+			failures = append(failures, fmt.Errorf("wipe %s: %w", filepath.Base(path), err))
+		}
 	}
 	return removed, errors.Join(failures...)
 }

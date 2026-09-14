@@ -50,6 +50,14 @@ func newAvatarCache() *avatarCache {
 	}
 }
 
+// clear forgets every cached avatar. Run at a logout: the photos are the
+// logged-out account's contacts', fetched on its authority.
+func (c *avatarCache) clear() {
+	c.mu.Lock()
+	c.entries = make(map[string]avatarEntry)
+	c.mu.Unlock()
+}
+
 // get returns the cached entry for jid if it is still fresh.
 func (c *avatarCache) get(jid string) (avatarEntry, bool) {
 	c.mu.Lock()
@@ -87,6 +95,11 @@ func (h *Handler) handleAvatar(w http.ResponseWriter, r *http.Request) {
 	jid := r.URL.Query().Get("jid")
 	if jid == "" {
 		h.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "jid is required"})
+		return
+	}
+	// A contact's photo is content about the account, cached or not.
+	if err := h.locked(); err != nil {
+		h.storeError(w, err, "")
 		return
 	}
 

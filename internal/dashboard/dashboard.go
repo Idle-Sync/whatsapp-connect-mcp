@@ -255,12 +255,20 @@ func (h *Handler) storeError(w http.ResponseWriter, err error, category string) 
 
 // locked reports store.ErrLocked when the store is locked, nil otherwise.
 // For views whose content does not come from the store — draft and
-// schedule previews, which name contacts and quote text all the same.
+// schedule previews, cached avatars — which name contacts and quote text
+// all the same. The probe is a primary-key lookup, the cheapest read there
+// is; it is asked on every poll of those views.
 func (h *Handler) locked() error {
-	if _, err := h.deps.Store.Counts(); errors.Is(err, store.ErrLocked) {
+	if _, _, err := h.deps.Store.Chat(""); errors.Is(err, store.ErrLocked) {
 		return err
 	}
 	return nil
+}
+
+// ForgetAccount drops everything the dashboard holds in memory about the
+// paired account — cached contact photos — for the logout hook to call.
+func (h *Handler) ForgetAccount() {
+	h.avatars.clear()
 }
 
 func (h *Handler) handleStatus(w http.ResponseWriter, _ *http.Request) {

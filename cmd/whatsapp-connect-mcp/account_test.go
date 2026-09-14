@@ -103,3 +103,39 @@ func TestAccountChanged(t *testing.T) {
 		}
 	}
 }
+
+// failingAttach is a store that cannot be re-pointed.
+type failingAttach struct{}
+
+func (failingAttach) Attach(string) error { return errors.New("disk full") }
+
+// A store that cannot be released must not stop the wipe: the media and
+// the backups (full copies of the database) still go, and the attach
+// failure is reported alongside whatever else could not be deleted.
+func TestWipeAccountWipesEvenWhenTheStoreCannotBeReleased(t *testing.T) {
+	dataDir := t.TempDir()
+	const own = "918100466743@s.whatsapp.net"
+	acct, err := accounts.For(dataDir, own)
+	if err != nil {
+		t.Fatalf("For: %v", err)
+	}
+	for _, dir := range []string{acct.Media(), acct.Backups()} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "f"), []byte("x"), 0o600); err != nil {
+			t.Fatalf("seed %s: %v", dir, err)
+		}
+	}
+
+	var out bytes.Buffer
+	err = wipeAccount(dataDir, own, failingAttach{}, &out)
+	if err == nil || !strings.Contains(err.Error(), "release the account's message store") {
+		t.Fatalf("wipeAccount error = %v, want the attach failure named", err)
+	}
+	for _, gone := range []string{acct.Media(), acct.Backups()} {
+		if _, err := os.Lstat(gone); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s survives a wipe whose store release failed (stat err = %v)", filepath.Base(gone), err)
+		}
+	}
+}

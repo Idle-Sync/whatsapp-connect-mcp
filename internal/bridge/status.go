@@ -84,6 +84,9 @@ func (b *Bridge) setState(s connState) {
 	if connState(b.state.Swap(int32(s))) != s {
 		b.stateSince.Store(time.Now().Unix())
 	}
+	if s != stConnecting {
+		b.keepAliveLocked.Store(false)
+	}
 }
 
 // noteDisconnect records why the connection was last lost. category is one

@@ -164,6 +164,7 @@ let lastStatus = null;
 async function refreshStatus() {
   try {
     const s = await api("/api/status");
+    const justLocked = Boolean(s.locked) && !(lastStatus && lastStatus.locked);
     lastStatus = s;
     document.getElementById("state-name").textContent = s.state;
     document.getElementById("state").className = "badge " + s.state;
@@ -178,6 +179,13 @@ async function refreshStatus() {
     t.replaceChildren();
     row(t, ["state", s.state + "  (for " + ago(s.since) + ")"]);
     if (s.locked) row(t, ["reads", "locked until WhatsApp confirms the link"], "fail");
+    // What was already on screen came from the store; once that is locked
+    // (or gone — a logout wipes it) the page must not keep showing it.
+    if (justLocked) {
+      currentChat = null;
+      empty(document.getElementById("messages-list"), "locked — stored messages can't be shown until WhatsApp confirms this device is still linked");
+      loadChats();
+    }
     row(t, ["last event", s.last_event ? ago(s.last_event) + " ago" : "none yet"]);
     row(t, ["reconnects", String(s.reconnects)]);
     row(t, ["ingest errors", String(s.ingest_errors)], s.ingest_errors > 0 ? "fail" : "");
