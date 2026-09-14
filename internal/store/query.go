@@ -177,6 +177,9 @@ func queryMessages(q querier, query string, args ...any) ([]MessageRow, error) {
 // Chats lists chats newest-first (by last_message_at), optionally filtered
 // by a case-insensitive substring match on name and by archived state.
 func (s *Store) Chats(query string, includeArchived bool, limit int) ([]ChatRow, error) {
+	if err := s.readable(); err != nil {
+		return nil, err
+	}
 	limit = ClampLimit(limit)
 
 	var b strings.Builder
@@ -215,6 +218,9 @@ func (s *Store) Chats(query string, includeArchived bool, limit int) ([]ChatRow,
 
 // Chat looks up a single chat by jid. ok is false when no such chat exists.
 func (s *Store) Chat(jid string) (ChatRow, bool, error) {
+	if err := s.readable(); err != nil {
+		return ChatRow{}, false, err
+	}
 	row := s.conn().QueryRow(chatSelect+` WHERE ch.jid = ?`, jid)
 	c, err := scanChatRow(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -230,6 +236,9 @@ func (s *Store) Chat(jid string) (ChatRow, bool, error) {
 // when positive, bound the window to ts < beforeTS and ts > afterTS
 // respectively; either left at 0 leaves that side unbounded.
 func (s *Store) Messages(chatJID string, beforeTS, afterTS int64, limit int) ([]MessageRow, error) {
+	if err := s.readable(); err != nil {
+		return nil, err
+	}
 	limit = ClampLimit(limit)
 
 	var b strings.Builder
@@ -264,6 +273,9 @@ func (s *Store) Messages(chatJID string, beforeTS, afterTS int64, limit int) ([]
 // rowid ordering (an agent wants newly *ingested* messages); a human
 // reading a chat wants them in the order they were sent.
 func (s *Store) RecentMessages(chatJID string, limit int) ([]MessageRow, error) {
+	if err := s.readable(); err != nil {
+		return nil, err
+	}
 	limit = ClampLimit(limit)
 	out, err := queryMessages(s.conn(),
 		messageSelect+` WHERE m.chat_jid = ? ORDER BY m.ts DESC, m.id DESC LIMIT ?`,
@@ -288,6 +300,9 @@ func (s *Store) RecentMessages(chatJID string, limit int) ([]MessageRow, error) 
 // existing history, so it surfaces; a late history-sync backfill of old
 // messages does not jump into the live view, which is what a reader wants.
 func (s *Store) MessagesSince(chatJID string, ts int64, id string, limit int) ([]MessageRow, error) {
+	if err := s.readable(); err != nil {
+		return nil, err
+	}
 	limit = ClampLimit(limit)
 	out, err := queryMessages(s.conn(),
 		messageSelect+` WHERE m.chat_jid = ? AND (m.ts > ? OR (m.ts = ? AND m.id > ?)) ORDER BY m.ts ASC, m.id ASC LIMIT ?`,
@@ -307,6 +322,9 @@ func (s *Store) MessagesSince(chatJID string, ts int64, id string, limit int) ([
 // without reversing it. A message sharing the cursor's second is excluded
 // by the (ts, id) total order, so paging up neither skips nor repeats.
 func (s *Store) MessagesBefore(chatJID string, ts int64, id string, limit int) ([]MessageRow, error) {
+	if err := s.readable(); err != nil {
+		return nil, err
+	}
 	limit = ClampLimit(limit)
 	out, err := queryMessages(s.conn(),
 		messageSelect+` WHERE m.chat_jid = ? AND (m.ts < ? OR (m.ts = ? AND m.id < ?)) ORDER BY m.ts DESC, m.id DESC LIMIT ?`,
@@ -346,6 +364,9 @@ func ftsPhrase(query string) string {
 // SearchMessages full-text searches message bodies via FTS5, optionally
 // scoped to one chat. See ftsPhrase for how query is interpreted.
 func (s *Store) SearchMessages(query, chatJID string, limit int) ([]MessageRow, error) {
+	if err := s.readable(); err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(query) == "" {
 		return nil, fmt.Errorf("search messages: query required")
 	}
@@ -392,6 +413,9 @@ func (s *Store) messageByID(chatJID, id string) (MessageRow, bool, error) {
 // ordered oldest to newest. before and after are clamped to [0, 100]; see
 // ClampContext for why 0 is not promoted to a default here.
 func (s *Store) MessageContext(chatJID, id string, before, after int) ([]MessageRow, error) {
+	if err := s.readable(); err != nil {
+		return nil, err
+	}
 	before = ClampContext(before)
 	after = ClampContext(after)
 
@@ -439,6 +463,9 @@ func reverseMessages(rows []MessageRow) {
 // Results are ordered by resolved display name — contacts carry no
 // timestamp to order newest-first by.
 func (s *Store) SearchContacts(query string, limit int) ([]ContactRow, error) {
+	if err := s.readable(); err != nil {
+		return nil, err
+	}
 	limit = ClampLimit(limit)
 
 	var b strings.Builder
@@ -484,6 +511,9 @@ FROM contacts`)
 // chat (e.g. a participant's last message in a group). ok is false when
 // jid has no messages at all.
 func (s *Store) LastInteraction(jid string) (MessageRow, bool, error) {
+	if err := s.readable(); err != nil {
+		return MessageRow{}, false, err
+	}
 	row := s.conn().QueryRow(
 		messageSelect+` WHERE m.chat_jid = ? OR m.sender_jid = ? ORDER BY m.ts DESC, m.id DESC LIMIT 1`,
 		jid, jid,
@@ -509,6 +539,9 @@ func (s *Store) LastInteraction(jid string) (MessageRow, bool, error) {
 // tiebreak) so that a chat whose oldest messages share a timestamp resolves
 // to the same row every time rather than an arbitrary one.
 func (s *Store) OldestMessage(chatJID string) (MessageRow, bool, error) {
+	if err := s.readable(); err != nil {
+		return MessageRow{}, false, err
+	}
 	row := s.conn().QueryRow(
 		messageSelect+` WHERE m.chat_jid = ? ORDER BY m.ts ASC, m.id ASC LIMIT 1`,
 		chatJID,
@@ -528,6 +561,9 @@ func (s *Store) OldestMessage(chatJID string) (MessageRow, bool, error) {
 // than n stored rows yields 0, i.e. everything. The chat and own-send
 // filters must match the MessagesAfterRowID call the cursor will feed.
 func (s *Store) TailRowID(chatJID string, includeOwn bool, n int) (int64, error) {
+	if err := s.readable(); err != nil {
+		return 0, err
+	}
 	if n <= 0 {
 		return 0, nil
 	}
@@ -561,6 +597,9 @@ func (s *Store) TailRowID(chatJID string, includeOwn bool, n int) (int64, error)
 // count against a previous request's anchor says whether the phone
 // actually answered.
 func (s *Store) CountMessagesOlderThan(chatJID string, ts int64) (int, error) {
+	if err := s.readable(); err != nil {
+		return 0, err
+	}
 	var n int
 	err := s.conn().QueryRow(
 		`SELECT COUNT(*) FROM messages WHERE chat_jid = ? AND ts < ?`, chatJID, ts,
@@ -575,6 +614,9 @@ func (s *Store) CountMessagesOlderThan(chatJID string, ts int64) (int, error) {
 // beforeTS and afterTS bound the window with the same semantics as
 // Messages: strict comparisons, either left at 0 unbounded.
 func (s *Store) Calls(peerJID string, beforeTS, afterTS int64, limit int) ([]CallRow, error) {
+	if err := s.readable(); err != nil {
+		return nil, err
+	}
 	limit = ClampLimit(limit)
 
 	var b strings.Builder
@@ -629,6 +671,9 @@ LEFT JOIN contacts c ON c.jid = ca.peer_jid WHERE 1 = 1`)
 // store: the bootstrap watermark a poll_new_messages call with no cursor
 // starts from ("from now").
 func (s *Store) LatestRowID() (int64, error) {
+	if err := s.readable(); err != nil {
+		return 0, err
+	}
 	var id int64
 	if err := s.conn().QueryRow(`SELECT COALESCE(MAX(rowid), 0) FROM messages`).Scan(&id); err != nil {
 		return 0, fmt.Errorf("latest row id: %w", err)
@@ -644,6 +689,9 @@ func (s *Store) LatestRowID() (int64, error) {
 // insertion-ordered with no ties, so replaying a cursor can neither skip
 // nor duplicate a message.
 func (s *Store) MessagesAfterRowID(chatJID string, afterRowID int64, includeOwn bool, limit int) (rows []MessageRow, nextRowID int64, err error) {
+	if err = s.readable(); err != nil {
+		return nil, 0, err
+	}
 	limit = ClampLimit(limit)
 
 	var b strings.Builder
@@ -689,6 +737,9 @@ func (s *Store) MessagesAfterRowID(chatJID string, afterRowID int64, includeOwn 
 // semantics as Messages. It backs the batch form of download_media: the
 // returned ids are fed one by one through MessageMediaRef.
 func (s *Store) MediaMessageIDs(chatJID string, beforeTS, afterTS int64, kind string, limit int) ([]string, error) {
+	if err := s.readable(); err != nil {
+		return nil, err
+	}
 	limit = ClampLimit(limit)
 
 	var b strings.Builder
@@ -740,6 +791,9 @@ type Counts struct {
 // reflection or string-built SQL); a single query naming all four tables
 // explicitly has neither problem.
 func (s *Store) Counts() (Counts, error) {
+	if err := s.readable(); err != nil {
+		return Counts{}, err
+	}
 	var c Counts
 	row := s.conn().QueryRow(`SELECT
 		(SELECT COUNT(*) FROM chats),
@@ -756,6 +810,9 @@ func (s *Store) Counts() (Counts, error) {
 // message. err is non-nil (and ref/filename/kind zero) when the message
 // does not exist or carries no media.
 func (s *Store) MessageMediaRef(chatJID, id string) (ref []byte, filename, kind string, err error) {
+	if err = s.readable(); err != nil {
+		return nil, "", "", err
+	}
 	row := s.conn().QueryRow(`SELECT media_ref, media_filename, kind FROM messages WHERE chat_jid = ? AND id = ?`, chatJID, id)
 	if scanErr := row.Scan(&ref, &filename, &kind); scanErr != nil {
 		if errors.Is(scanErr, sql.ErrNoRows) {

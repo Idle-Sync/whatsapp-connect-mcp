@@ -169,3 +169,50 @@ func TestCurrentIgnoresAnUninitialisedSession(t *testing.T) {
 		t.Fatalf("Current = %q, %v; want empty and no error", got, err)
 	}
 }
+
+// A logout wipes what the account received — messages, media, snapshots —
+// and keeps what the human wrote: settings and pending sends. Anything
+// absent is skipped rather than failed.
+func TestWipeDeletesReceivedDataAndKeepsSettings(t *testing.T) {
+	dir := t.TempDir()
+	p, err := For(dir, "918100466743@s.whatsapp.net")
+	if err != nil {
+		t.Fatalf("For: %v", err)
+	}
+	for _, name := range []string{"messages.db", "messages.db-wal", "messages.db-shm", "account.json", "schedules.json", "session-trust"} {
+		if err := os.WriteFile(filepath.Join(p.Dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatalf("seed %s: %v", name, err)
+		}
+	}
+	for _, sub := range []string{filepath.Join("media", "1@s.whatsapp.net"), "backups"} {
+		if err := os.MkdirAll(filepath.Join(p.Dir, sub), 0o700); err != nil {
+			t.Fatalf("seed %s: %v", sub, err)
+		}
+		if err := os.WriteFile(filepath.Join(p.Dir, sub, "f"), []byte("x"), 0o600); err != nil {
+			t.Fatalf("seed %s/f: %v", sub, err)
+		}
+	}
+
+	removed, err := Wipe(p)
+	if err != nil {
+		t.Fatalf("Wipe: %v", err)
+	}
+	if want := []string{"messages.db", "messages.db-wal", "messages.db-shm", "media", "backups"}; strings.Join(removed, ",") != strings.Join(want, ",") {
+		t.Fatalf("removed = %v, want %v", removed, want)
+	}
+	for _, gone := range []string{"messages.db", "messages.db-wal", "messages.db-shm", "media", "backups"} {
+		if _, err := os.Lstat(filepath.Join(p.Dir, gone)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s survives the wipe (stat err = %v)", gone, err)
+		}
+	}
+	for _, kept := range []string{"account.json", "schedules.json", "session-trust"} {
+		if _, err := os.Lstat(filepath.Join(p.Dir, kept)); err != nil {
+			t.Errorf("%s did not survive the wipe: %v", kept, err)
+		}
+	}
+
+	// Nothing left to wipe is not an error.
+	if removed, err := Wipe(p); err != nil || len(removed) != 0 {
+		t.Fatalf("second Wipe = %v, %v; want nothing removed and no error", removed, err)
+	}
+}

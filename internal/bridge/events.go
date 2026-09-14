@@ -54,6 +54,7 @@ func (b *Bridge) handleEvent(raw any) {
 		if !b.everConnected.CompareAndSwap(false, true) {
 			b.reconnects.Add(1)
 		}
+		b.rememberPaired()
 		b.setState(stConnected)
 	case *events.OfflineSyncCompleted:
 		b.offlineSyncSeq.Store(b.catchUpSeq.Add(1))
@@ -64,12 +65,11 @@ func (b *Bridge) handleEvent(raw any) {
 		_, _ = fmt.Fprintf(b.diag,
 			"whatsapp: logged out by the server (reason %v, on_connect=%v) — the device store has been cleared and this install is no longer paired; run `whatsapp-connect-mcp setup` to pair again\n",
 			evt.Reason, evt.OnConnect)
-		b.noteDisconnect("logged_out")
-		b.setState(stUnpaired)
-		// whatsmeow has already deleted the device; rebuild on a fresh
-		// unpaired one so this same Bridge (the pointer mcpserv and gate
-		// hold) can pair and reconnect without a process restart.
-		b.reinitAfterLogout()
+		// whatsmeow has already deleted the device; loggedOut wipes the
+		// account and rebuilds on a fresh unpaired one so this same Bridge
+		// (the pointer mcpserv and gate hold) can pair and reconnect without
+		// a process restart.
+		b.loggedOut()
 	case *events.StreamReplaced:
 		_, _ = fmt.Fprintln(b.diag,
 			"whatsapp: stream replaced — another process connected with this same session, and this connection is now dead; if this repeats, find and stop the other process")

@@ -67,8 +67,43 @@ func attachAccount(dataDir, ownJID string, st attachable, out io.Writer) error {
 	return st.Attach(acct.Messages())
 }
 
+// wipeAccount deletes what the account ownJID received from WhatsApp,
+// once WhatsApp has said this device is no longer linked to it. The store
+// is pointed back at the pending directory first — that releases the
+// account's messages.db so it can be deleted on every OS, and leaves the
+// (locked) store somewhere valid for the next pairing to attach from.
+//
+// A failure here is loud and stops nothing else: the reads are already
+// locked by the guard, so what could not be deleted still cannot be shown,
+// and the operator is told what to run.
+func wipeAccount(dataDir, ownJID string, st attachable, out io.Writer) error {
+	if ownJID == "" {
+		return nil
+	}
+	acct, err := accounts.For(dataDir, ownJID)
+	if err != nil {
+		return err
+	}
+	pending, err := accounts.For(dataDir, "")
+	if err != nil {
+		return err
+	}
+	if err := st.Attach(pending.Messages()); err != nil {
+		return fmt.Errorf("release the account's message store: %w", err)
+	}
+	removed, err := accounts.Wipe(acct)
+	if len(removed) > 0 {
+		_, _ = fmt.Fprintf(out, "logged out — deleted this account's stored %s; its settings are kept for the next pairing\n",
+			strings.Join(removed, ", "))
+	}
+	if err != nil {
+		return fmt.Errorf("%w — run `whatsapp-connect-mcp reset` to finish removing the account's data", err)
+	}
+	return nil
+}
+
 // attachable is the slice of *store.Store this needs, kept narrow so the
-// pairing path can be tested without a database.
+// pairing and logout paths can be tested without a database.
 type attachable interface {
 	Attach(path string) error
 }

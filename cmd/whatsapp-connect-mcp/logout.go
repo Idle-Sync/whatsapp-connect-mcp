@@ -24,10 +24,12 @@ import (
 const loginWait = 20 * time.Second
 
 // runLogout implements the "logout" subcommand: sign this device out on
-// WhatsApp's servers, so the phone stops listing it under Linked devices.
-// Local messages, settings, and client configuration stay. This is the
-// counterpart to `remove`, which deletes the local session WITHOUT telling
-// WhatsApp; after logout the local session resets to unpaired on its own.
+// WhatsApp's servers, so the phone stops listing it under Linked devices,
+// and delete what this account received — messages, media, snapshots — the
+// same way a logout from the phone does. Settings and client configuration
+// stay. This is the counterpart to `remove`, which deletes the local
+// session WITHOUT telling WhatsApp; after logout the local session resets
+// to unpaired on its own.
 func runLogout(args []string) int {
 	fs := flag.NewFlagSet("logout", flag.ContinueOnError)
 	if err := fs.Parse(args); err != nil {
@@ -72,6 +74,11 @@ func runLogout(args []string) int {
 		return 1
 	}
 	defer func() { _ = br.Close() }()
+	br.OnLoggedOut(func(own string) {
+		if err := wipeAccount(dataDir, own, st, os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "logout: %v\n", err)
+		}
+	})
 
 	if br.NeedsPairing() {
 		fmt.Fprintln(os.Stderr, "logout: this install is not paired — nothing to unlink")
@@ -80,7 +87,8 @@ func runLogout(args []string) int {
 
 	fmt.Println("This signs the server out of your WhatsApp on WhatsApp's servers: the")
 	fmt.Println("phone stops listing it under Linked devices, and pairing is required to")
-	fmt.Println("use it again. Stored messages and settings are kept.")
+	fmt.Println("use it again. This account's stored messages, media and backup")
+	fmt.Println("snapshots are deleted; its settings are kept.")
 	fmt.Print(`Type "yes" to continue: `)
 	if !readConfirmYes(os.Stdin) {
 		fmt.Println("aborted — nothing was changed")
@@ -118,7 +126,7 @@ func runLogout(args []string) int {
 		fmt.Fprintf(os.Stderr, "logout: %v\n", err)
 		return 1
 	}
-	fmt.Println("logged out — WhatsApp no longer lists this device; run `whatsapp-connect-mcp setup`")
-	fmt.Println("(or the dashboard's Pair tab) to pair again")
+	fmt.Println("logged out — WhatsApp no longer lists this device and its stored data is gone;")
+	fmt.Println("run `whatsapp-connect-mcp setup` (or the dashboard's Pair tab) to pair again")
 	return 0
 }

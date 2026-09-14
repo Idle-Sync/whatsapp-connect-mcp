@@ -16,6 +16,10 @@ import (
 // sqlite-specific: VACUUM INTO (SQLite >= 3.27). Postgres equivalent:
 // pg_dump / pg_basebackup.
 func (s *Store) BackupTo(path string) error {
+	// A backup is every row leaving the database at once; it is a read.
+	if err := s.readable(); err != nil {
+		return err
+	}
 	if _, err := os.Stat(path); err == nil {
 		return errors.New("backup destination already exists")
 	} else if !errors.Is(err, os.ErrNotExist) {

@@ -182,7 +182,7 @@ func (h *Handler) resolveOrOffer(w http.ResponseWriter, input string) (string, b
 		})
 		return "", false
 	}
-	h.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "lookup failed"})
+	h.storeError(w, err, "lookup failed")
 	return "", false
 }
 

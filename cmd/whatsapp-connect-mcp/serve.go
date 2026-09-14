@@ -120,6 +120,21 @@ func runServe(args []string) int {
 		return 1
 	}
 	defer func() { _ = br.Close() }()
+
+	// No confirmed WhatsApp connection, no data. Every read — MCP tools,
+	// dashboard, contact lookups behind a send — goes through st, and from
+	// here on each one asks the bridge whether WhatsApp has confirmed this
+	// device is still linked. Installed before any transport or listener
+	// exists, so there is no window in which a stored message can be read
+	// on the strength of a pairing WhatsApp may have revoked while this
+	// machine was off. A logout, from the phone or from here, then deletes
+	// the account's stored data outright.
+	st.Guard(br.Ready)
+	br.OnLoggedOut(func(own string) {
+		if err := wipeAccount(dataDir, own, st, os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "serve: %v\n", err)
+		}
+	})
 	tidyStore(st, br, os.Stderr)
 
 	home, err := os.UserHomeDir()
@@ -196,9 +211,9 @@ func runServe(args []string) int {
 			fmt.Fprintf(os.Stderr, "serve: generated HTTP bearer token: %s\n", token)
 		}
 		// The listener comes up BEFORE pairing so the dashboard's QR page
-		// is reachable exactly when the user needs it. Store-backed read
-		// tools serve local data meanwhile; live/send tools fail with the
-		// "no longer paired" category error until the connect lands. The
+		// is reachable exactly when the user needs it. Reads stay locked
+		// (store.ErrLocked) and live/send tools fail with the "no longer
+		// paired" category error until the connect lands. The
 		// connect is retried until it does land: a service started at
 		// login routinely wins the race against the network, and a single
 		// attempt would leave the process paired-but-offline for good.
@@ -310,7 +325,7 @@ func retryConnect(ctx context.Context, connect func(context.Context) error, errO
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		_, _ = fmt.Fprintf(errOut, "serve: %v — retrying in %s (the server stays up: dashboard and local reads work meanwhile)\n", err, delay)
+		_, _ = fmt.Fprintf(errOut, "serve: %v — retrying in %s (the server stays up and the dashboard is reachable; stored messages stay locked until the connection lands)\n", err, delay)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

@@ -13,6 +13,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path"
 	"strings"
@@ -244,10 +245,25 @@ func (h *Handler) writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// storeError answers a read the store refused. A locked store — no
+// confirmed WhatsApp connection — is a state the page must show for what
+// it is, so it gets 503 and the store's own words plus a `locked` flag;
+// anything else is the fixed category text this endpoint always used.
+func (h *Handler) storeError(w http.ResponseWriter, err error, category string) {
+	if errors.Is(err, store.ErrLocked) {
+		h.writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "locked": true})
+		return
+	}
+	h.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": category})
+}
+
 func (h *Handler) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	st := h.deps.Bridge.Status()
+	// A locked store is still a status worth showing — it is the status —
+	// so the counts are reported as absent rather than the page failing.
 	counts, err := h.deps.Store.Counts()
-	if err != nil {
+	locked := errors.Is(err, store.ErrLocked)
+	if err != nil && !locked {
 		h.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store unavailable"})
 		return
 	}
@@ -258,6 +274,7 @@ func (h *Handler) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		"ingest_errors":   st.IngestErrors,
 		"last_disconnect": st.LastDisconnect,
 		"needs_pairing":   h.deps.Bridge.NeedsPairing(),
+		"locked":          locked,
 		"chats":           counts.Chats, "messages": counts.Messages,
 		"contacts": counts.Contacts, "calls": counts.Calls,
 		"version": h.deps.Version,

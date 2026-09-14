@@ -466,9 +466,42 @@ accounts/<number>/
 ```
 
 Pair a different number and it gets its own directory; pair the first one
-back and its history, trust list and settings are exactly as they were.
-An existing install is moved into this shape on the next run, by renaming
-files rather than rewriting them.
+back and its trust list and settings are exactly as they were (its history
+is not — see below). An existing install is moved into this shape on the
+next run, by renaming files rather than rewriting them.
+
+### No confirmed connection, no data
+
+Everything stored is locked until WhatsApp confirms, on a live connection,
+that this device is still linked to the account — and locks again the
+moment that connection drops. While locked, every read tool, the
+dashboard's chat and search views, backups, and the contact lookups behind
+a send answer *not connected to WhatsApp* rather than an empty list, so an
+agent does not conclude there are no messages. The `doctor` tool and the
+integrity check still work.
+
+This is what stops a machine that was off, asleep or offline from serving
+a history WhatsApp has since revoked: it cannot show anything until it has
+asked, and if it cannot ask, it shows nothing. A short network blip is a
+short lock, nothing more. The cost is deliberate: stored messages cannot
+be browsed while the machine is offline.
+
+### What a logout does
+
+Logging this device out — from the phone (WhatsApp > Linked devices > Log
+out), from the dashboard's Unlink button, or with the `logout` command —
+deletes the account's `messages.db`, `media/` and `backups/` from this
+machine and empties what whatsmeow leaves behind in `session.db`. A logout
+from the phone is noticed immediately if the server is connected, and on
+its next successful connect if it was not (WhatsApp refuses the login and
+says why). Settings (`account.json`) and pending scheduled sends are kept.
+
+Re-pairing the same number therefore starts with an empty history. The
+phone sends recent chats back at link time (`--full-history` widens that),
+and `fetch_older_messages` asks it for anything older, chat by chat. What
+the phone no longer holds cannot be recovered by asking.
+
+`remove` and `reset` are unchanged: local-only, on your say-so.
 
 ## Diagnostics
 
@@ -511,9 +544,11 @@ right in the browser — start pairing there and scan it with WhatsApp >
 Linked devices > Link a device, no terminal needed. This also covers
 re-pairing after a WhatsApp-side logout. When the session is paired, the
 same tab offers Unlink: it signs the server out on WhatsApp's servers
-(the phone stops listing it under Linked devices) and brings the QR back.
-The `logout` command does the same from the terminal — unlike `remove`,
-which only deletes the local session and never tells WhatsApp.
+(the phone stops listing it under Linked devices), deletes the account's
+stored messages, media and backup snapshots from this machine, and brings
+the QR back. The `logout` command does the same from the terminal —
+unlike `remove`, which only deletes the local session and never tells
+WhatsApp. See [What a logout does](#what-a-logout-does).
 
 The Clients tab lists every MCP client detected on this machine — whether
 it is installed, whether this server is added to it, and where its entry
@@ -635,6 +670,10 @@ release on every run, and warn with both versions named when they differ.
   deletes stored messages, media, and settings for **every** account this
   install has paired, not just the current one — a full wipe back to a
   fresh install. Also prompts for a typed `yes`.
+- **`whatsapp-connect-mcp logout`** signs the device out on WhatsApp's
+  servers and deletes the current account's stored messages, media and
+  backups, keeping its settings — see
+  [What a logout does](#what-a-logout-does).
 - **`whatsapp-connect-mcp clients --remove`** uninjects this program's
   entry from any MCP client config it was added to, without touching the
   paired session.

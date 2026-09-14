@@ -169,11 +169,15 @@ async function refreshStatus() {
     document.getElementById("state").className = "badge " + s.state;
     document.getElementById("pulse").className = "pulse " + s.state;
     document.getElementById("version").textContent = "v" + s.version;
-    statusLine(s.messages + " messages · " + s.chats + " chats" + (s.since ? " · " + s.state + " " + ago(s.since) : ""));
+    // Locked means WhatsApp has not confirmed the link on this connection,
+    // so nothing stored may be shown — say that, not "0 messages".
+    if (s.locked) statusLine("locked — stored messages can't be shown until WhatsApp confirms this device is still linked" + (s.since ? " · " + s.state + " " + ago(s.since) : ""));
+    else statusLine(s.messages + " messages · " + s.chats + " chats" + (s.since ? " · " + s.state + " " + ago(s.since) : ""));
 
     const t = document.getElementById("status-table");
     t.replaceChildren();
     row(t, ["state", s.state + "  (for " + ago(s.since) + ")"]);
+    if (s.locked) row(t, ["reads", "locked until WhatsApp confirms the link"], "fail");
     row(t, ["last event", s.last_event ? ago(s.last_event) + " ago" : "none yet"]);
     row(t, ["reconnects", String(s.reconnects)]);
     row(t, ["ingest errors", String(s.ingest_errors)], s.ingest_errors > 0 ? "fail" : "");
@@ -676,7 +680,8 @@ async function loadChats() {
   const list = document.getElementById("chats-list");
   if (!search.q) skeleton(list, 8, "3rem");
   let chats;
-  try { chats = await api("/api/chats?limit=50"); } catch (e) { if (!search.q) empty(list, "Couldn't load chats."); return; }
+  // A locked store says why in its own words; anything else is the fixed line.
+  try { chats = await api("/api/chats?limit=50"); } catch (e) { if (!search.q) empty(list, e.body && e.body.locked ? errorMessage(e) : "Couldn't load chats."); return; }
   lastChats = chats;
   if (!search.q) renderChatList(chats);
 }

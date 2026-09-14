@@ -5,6 +5,34 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **No confirmed WhatsApp connection, no data.** Stored messages, chats,
+  contacts, call history, media and backups are now locked — every MCP
+  read tool, the dashboard, and the contact lookups behind a send answer
+  "not connected to WhatsApp" — until WhatsApp confirms on a live
+  connection that this device is still linked, and they lock again the
+  moment that connection drops. Before, a server that started while the
+  machine was offline, or that had been logged out from the phone while it
+  was off, served everything it had stored on the strength of a pairing
+  WhatsApp had already revoked. Locked reads say so plainly rather than
+  returning an empty list, so an agent does not conclude there are no
+  messages. Integrity checks (`doctor`) still run while locked.
+
+- **Logging out deletes the account's stored data.** Whether the logout
+  comes from the phone (Linked devices > Log out — noticed at once if the
+  server is connected, or on its next connect if it was not), from the
+  dashboard's Unlink button, or from the `logout` command, the account's
+  message database, downloaded media and backup snapshots are deleted from
+  this machine, and the rows whatsmeow's own logout leaves in the session
+  store (privacy tokens naming each contact, the LID map) are emptied.
+  Settings — the trust list, readable-chat allowlist and pending scheduled
+  sends — are kept for the next pairing. Re-pairing the same number
+  therefore starts with an empty history; the phone sends the recent part
+  back at link time and `fetch_older_messages` asks it for the rest.
+
 ## [0.3.9] - 2026-09-10
 
 ### Fixed

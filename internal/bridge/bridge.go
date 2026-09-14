@@ -5,6 +5,7 @@ package bridge
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -112,6 +113,17 @@ type Bridge struct {
 	// once, which is what guarantees no call sequence can double-dispatch
 	// events.
 	handlerRegistrations int
+	// pairedJID is the own chat JID of the account this bridge last knew
+	// itself to be paired as, remembered at every connect (and whenever a
+	// paired device is loaded) so a logout can still name the account whose
+	// data is now to go. It has to be remembered rather than read: by the
+	// time a server-side logout is dispatched, whatsmeow has already blanked
+	// the device identity. Guarded by clientMu.
+	pairedJID string
+
+	// onLoggedOut runs once per logout, server- or user-initiated, with the
+	// account that was logged out. See OnLoggedOut.
+	onLoggedOut func(ownJID string)
 
 	// Connection-health tracking behind Status(): the lifecycle state (one
 	// of the connState constants), when it was entered, how many times the
@@ -190,7 +202,128 @@ func (b *Bridge) setClient(device *waStore.Device) {
 	b.clientMu.Lock()
 	b.client = c
 	b.handlerRegistrations++
+	if device.ID != nil {
+		b.pairedJID = device.ID.ToNonAD().String()
+	}
 	b.clientMu.Unlock()
+}
+
+// rememberPaired records the account the current client is paired as, if
+// any. Called on every Connected event: an in-process pairing fills in the
+// device identity on the client setClient already built, so the identity
+// known at setClient time is not the last word.
+func (b *Bridge) rememberPaired() {
+	own := b.wa().Store.ID
+	if own == nil {
+		return
+	}
+	b.clientMu.Lock()
+	b.pairedJID = own.ToNonAD().String()
+	b.clientMu.Unlock()
+}
+
+// Ready reports whether WhatsApp has confirmed this device is linked and
+// the connection carrying that confirmation is still up — the one
+// condition under which stored messages may be shown to anyone. It is the
+// store guard's condition (store.Guard), asked on every read.
+//
+// It is derived from this bridge's own lifecycle state rather than from
+// whatsmeow's IsLoggedIn, which stays true across a dropped socket while
+// the auto-reconnect runs: a machine that lost its network would otherwise
+// go on serving stored messages with nothing confirming they may be read.
+func (b *Bridge) Ready() bool {
+	return connState(b.state.Load()) == stConnected
+}
+
+// OnLoggedOut registers fn to run when this bridge is logged out, whether
+// by the phone (Linked devices > Log out, arriving as a server event) or
+// by the local human (Logout). fn receives the own chat JID of the account
+// that was logged out and runs synchronously, before the bridge rebuilds
+// itself for a new pairing — so by the time anything can observe
+// "unpaired", the account's data is already gone. It is the hook serve
+// wires to the account wipe.
+func (b *Bridge) OnLoggedOut(fn func(ownJID string)) {
+	b.clientMu.Lock()
+	b.onLoggedOut = fn
+	b.clientMu.Unlock()
+}
+
+// loggedOut is the one path every logout goes through: it takes the
+// remembered account (clearing it, so a second signal for the same logout
+// cannot wipe twice), scrubs what whatsmeow leaves behind in the session
+// store, runs the logout hook, and rebuilds the client for a fresh
+// pairing.
+func (b *Bridge) loggedOut() {
+	b.clientMu.Lock()
+	own := b.pairedJID
+	b.pairedJID = ""
+	hook := b.onLoggedOut
+	b.clientMu.Unlock()
+
+	b.noteDisconnect("logged_out")
+	b.setState(stUnpaired)
+	if err := b.purgeSessionLeftovers(); err != nil {
+		_, _ = fmt.Fprintln(b.diag, "whatsapp: could not clear the session store's leftover rows after the logout — run `whatsapp-connect-mcp remove` to delete it")
+	}
+	if hook != nil && own != "" {
+		hook(own)
+	}
+	b.reinitAfterLogout()
+}
+
+// purgeSessionLeftovers empties every whatsmeow table in session.db except
+// the schema-version marker. whatsmeow's own logout deletes the device row
+// and lets foreign keys cascade, but two tables have no such key — the
+// privacy tokens (one row per contact, naming them) and the LID map — and
+// stay behind, a list of who this account talked to. With no device left,
+// every remaining row is an orphan, so emptying the lot is exactly right.
+//
+// It goes through its own short-lived handle rather than the container's
+// (which whatsmeow keeps private): both are WAL connections to the same
+// file with a busy timeout, and the delete is idempotent against
+// whatsmeow's concurrent cascade. Doing this synchronously also settles a
+// race the server-side logout otherwise has — whatsmeow deletes the device
+// row on another goroutine, and a re-init that read it first would come
+// back paired to a device WhatsApp has already rejected.
+func (b *Bridge) purgeSessionLeftovers() error {
+	path := filepath.ToSlash(filepath.Join(b.dataDir, "session.db"))
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	rows, err := db.Query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'whatsmeow_%' AND name <> 'whatsmeow_version'`)
+	if err != nil {
+		return err
+	}
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		tables = append(tables, name)
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	for _, name := range tables {
+		// Table names come from sqlite_master, filtered to whatsmeow's own
+		// prefix — never from any input — so quoting them is enough.
+		if _, err := tx.Exec(`DELETE FROM "` + name + `"`); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // wa returns the current whatsmeow client. Callers use it for one
@@ -432,11 +565,10 @@ func (b *Bridge) Logout(ctx context.Context) error {
 	if err := b.wa().Logout(ctx); err != nil {
 		return b.waErr("log out", err)
 	}
-	// whatsmeow has deleted the device store; rebuild on a fresh unpaired
-	// client so the same *Bridge can pair again without a restart.
-	b.noteDisconnect("logged_out")
-	b.setState(stUnpaired)
-	b.reinitAfterLogout()
+	// whatsmeow has deleted the device store; loggedOut wipes the account
+	// and rebuilds on a fresh unpaired client so the same *Bridge can pair
+	// again without a restart.
+	b.loggedOut()
 	return nil
 }
 

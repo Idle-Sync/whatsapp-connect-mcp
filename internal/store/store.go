@@ -29,7 +29,18 @@ type Store struct {
 	mu   sync.RWMutex
 	dbh  *sql.DB
 	path string
+
+	// ready, when set, is the condition every read requires — see Guard.
+	// Nil means unguarded: reads always answer.
+	ready func() bool
 }
+
+// ErrLocked is returned by every read while the store is guarded and its
+// condition does not hold. It names the cause (no confirmed WhatsApp
+// connection) rather than pretending the store is empty: an agent that
+// gets an empty list concludes there are no messages and moves on; one
+// that is told the reads are locked knows to wait or ask.
+var ErrLocked = errors.New("not connected to WhatsApp — stored messages stay locked until WhatsApp confirms this device is still linked; nothing can be read until then")
 
 // conn returns the current database handle. Callers must not retain it
 // across a possible Attach.
@@ -37,6 +48,43 @@ func (s *Store) conn() *sql.DB {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.dbh
+}
+
+// Guard makes every read conditional on ready. Reads answer only while
+// ready() reports true; otherwise they return ErrLocked without touching
+// the database. Writes are unaffected — they carry data in, and the events
+// that produce them only arrive over a confirmed connection anyway.
+//
+// This is the one place the rule "no confirmed WhatsApp connection, no
+// data" is enforced: the MCP tools, the send tools' contact lookups, the
+// scheduled-send tools and the dashboard all read through this store, so
+// none of them can forget it, and a tool added later cannot either. The
+// condition is a func rather than a flag so it is answered live per read
+// and can never go stale: a connection that dropped a millisecond ago
+// locks the very next read.
+//
+// The integrity check (QuickCheck) is exempt: it reads no content, and
+// the doctor must be able to run it while locked to say why reads fail.
+//
+// Short-lived commands (status, backup, logout) never call Guard: they run
+// on the local human's own machine at their own request, against files
+// that person already holds; this gate is about what a connected agent or
+// a browser can be shown, not about the files themselves.
+func (s *Store) Guard(ready func() bool) {
+	s.mu.Lock()
+	s.ready = ready
+	s.mu.Unlock()
+}
+
+// readable is the check every read runs first.
+func (s *Store) readable() error {
+	s.mu.RLock()
+	ready := s.ready
+	s.mu.RUnlock()
+	if ready != nil && !ready() {
+		return ErrLocked
+	}
+	return nil
 }
 
 // openDB opens the SQLite database at path with the pragmas the rest of

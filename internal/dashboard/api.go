@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -26,7 +27,7 @@ func queryLimit(r *http.Request) int {
 func (h *Handler) handleChats(w http.ResponseWriter, r *http.Request) {
 	chats, err := h.deps.Store.Chats(r.URL.Query().Get("query"), false, queryLimit(r))
 	if err != nil {
-		h.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store unavailable"})
+		h.storeError(w, err, "store unavailable")
 		return
 	}
 	rows := make([]map[string]any, len(chats))
@@ -98,7 +99,7 @@ func (h *Handler) handleMessages(w http.ResponseWriter, r *http.Request) {
 				h.writeJSON(w, http.StatusNotFound, map[string]string{"error": "message not found"})
 				return
 			}
-			h.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store unavailable"})
+			h.storeError(w, err, "store unavailable")
 			return
 		}
 		h.writeJSON(w, http.StatusOK, map[string]any{"messages": messageRows(msgs), "around": around})
@@ -109,7 +110,7 @@ func (h *Handler) handleMessages(w http.ResponseWriter, r *http.Request) {
 		bts, _ := strconv.ParseInt(r.URL.Query().Get("before_ts"), 10, 64)
 		older, err := h.deps.Store.MessagesBefore(chat, bts, r.URL.Query().Get("before_id"), limit)
 		if err != nil {
-			h.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store unavailable"})
+			h.storeError(w, err, "store unavailable")
 			return
 		}
 		// more is true when the page came back full, so the client knows
@@ -129,7 +130,7 @@ func (h *Handler) handleMessages(w http.ResponseWriter, r *http.Request) {
 		msgs, err = h.deps.Store.RecentMessages(chat, limit)
 	}
 	if err != nil {
-		h.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store unavailable"})
+		h.storeError(w, err, "store unavailable")
 		return
 	}
 	h.writeJSON(w, http.StatusOK, map[string]any{"messages": messageRows(msgs), "cursor": cursorOf(msgs, prev)})
@@ -144,7 +145,7 @@ func (h *Handler) handleSearch(w http.ResponseWriter, r *http.Request) {
 	h.deps.Bridge.WaitForCatchUp(r.Context())
 	msgs, err := h.deps.Store.SearchMessages(q, r.URL.Query().Get("chat"), queryLimit(r))
 	if err != nil {
-		h.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "search failed"})
+		h.storeError(w, err, "search failed")
 		return
 	}
 	// A result list is read chat-first — "who was this with" before "what
@@ -215,7 +216,7 @@ func (h *Handler) handleHistory(w http.ResponseWriter, r *http.Request) {
 	// chat with nothing stored cannot be backfilled. Say so plainly.
 	oldest, ok, err := h.deps.Store.OldestMessage(chat)
 	if err != nil {
-		h.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store unavailable"})
+		h.storeError(w, err, "store unavailable")
 		return
 	}
 	if !ok {
@@ -304,6 +305,10 @@ func (h *Handler) handleMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ref, senderFilename, kind, err := h.deps.Store.MessageMediaRef(chat, id)
+	if errors.Is(err, store.ErrLocked) {
+		h.storeError(w, err, "")
+		return
+	}
 	if err != nil {
 		h.writeJSON(w, http.StatusNotFound, map[string]string{"error": "no media for that message"})
 		return
@@ -528,7 +533,7 @@ func (h *Handler) handleBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.deps.Store.BackupTo(path); err != nil {
-		h.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()}) // BackupTo errors are path-free by contract
+		h.storeError(w, err, err.Error()) // BackupTo errors are path-free by contract
 		return
 	}
 	_ = os.Chmod(path, 0o600)

@@ -44,7 +44,8 @@ const pendingID = "_pending"
 // part that identifies the account and the part that is safe as a
 // filename, and because it survives re-pairing — the device suffix does
 // not. Re-pairing the same number therefore lands back in the same
-// directory, with its history intact, which is the whole point.
+// directory, with its settings intact (its history is wiped at logout —
+// see Wipe), which is the whole point.
 func ID(ownJID string) string {
 	user := ownJID
 	if at := strings.Index(user, "@"); at >= 0 {
@@ -195,6 +196,44 @@ func Current(dataDir string) (string, error) {
 		return "", fmt.Errorf("read paired device: %w", err)
 	}
 	return jid.String, nil
+}
+
+// Wipe deletes everything an account received from WhatsApp: its message
+// database (with SQLite's sidecar files), its downloaded media, and the
+// snapshots under its backups directory. It runs when the account is
+// logged out — from the phone or from here — so that a device WhatsApp no
+// longer trusts holds nothing of what it was trusted with.
+//
+// What stays is what the local human wrote rather than received: the
+// trust list and readable-chat allowlist (account.json), pending scheduled
+// sends, and the process-scoped trust grants. Re-pairing the same number
+// finds its settings as they were and its history empty; the phone fills
+// the recent part of it back in, and fetch_older_messages the rest.
+//
+// The caller must have released the message database first (Store.Attach
+// to another file): Windows will not delete a file a handle is open on,
+// and on every other OS the deletion would silently orphan the handle.
+// Anything missing is skipped, not failed — a logout that arrives for an
+// account that never stored anything is still a logout.
+func Wipe(p Paths) (removed []string, err error) {
+	messages := p.Messages()
+	for _, path := range []string{messages, messages + "-wal", messages + "-shm"} {
+		if err := os.Remove(path); err == nil {
+			removed = append(removed, filepath.Base(path))
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return removed, fmt.Errorf("wipe %s: %w", filepath.Base(path), err)
+		}
+	}
+	for _, dir := range []string{p.Media(), p.Backups()} {
+		if _, err := os.Lstat(dir); err != nil {
+			continue
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			return removed, fmt.Errorf("wipe %s: %w", filepath.Base(dir), err)
+		}
+		removed = append(removed, filepath.Base(dir))
+	}
+	return removed, nil
 }
 
 // Root is the directory every account directory sits under. reset deletes
