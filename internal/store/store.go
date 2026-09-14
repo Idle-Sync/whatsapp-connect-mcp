@@ -30,6 +30,12 @@ type Store struct {
 	dbh  *sql.DB
 	path string
 
+	// attachMu serializes Attach end to end. Two callers can learn of the
+	// same pairing at once (the bridge's paired hook fires at device load
+	// and again at connect); without this both would open and migrate the
+	// same fresh file, and one would fail on tables the other just made.
+	attachMu sync.Mutex
+
 	// ready, when set, is the condition every read requires — see Guard.
 	// Nil means unguarded: reads always answer.
 	ready func() bool
@@ -136,6 +142,9 @@ func (s *Store) Attach(path string) error {
 	if path == "" {
 		return errors.New("attach: no path")
 	}
+	s.attachMu.Lock()
+	defer s.attachMu.Unlock()
+
 	s.mu.RLock()
 	same := s.path == path
 	s.mu.RUnlock()
@@ -157,6 +166,19 @@ func (s *Store) Attach(path string) error {
 		_ = old.Close()
 	}
 	return nil
+}
+
+// Generation identifies this database file: a random value minted when it
+// was created and never changed, so a cursor stamped with it can tell a
+// fresh database (after a logout wipe and re-pairing) from the one it came
+// from. Not a content read: it is deliberately not guarded, so a cursor can
+// be rendered or checked while the store is locked.
+func (s *Store) Generation() (string, error) {
+	var gen string
+	if err := s.conn().QueryRow(`SELECT value FROM store_meta WHERE key = 'generation'`).Scan(&gen); err != nil {
+		return "", fmt.Errorf("read store generation: %w", err)
+	}
+	return gen, nil
 }
 
 // Close closes the underlying database handle.

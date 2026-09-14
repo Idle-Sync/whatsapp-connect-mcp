@@ -90,10 +90,6 @@ type Deps struct {
 	// HTTP rather than stdio.
 	HTTPURL string
 	Doctor  func(ctx context.Context) []doctor.Finding
-	// OnPaired runs after a dashboard-driven pairing succeeds, so the
-	// caller can re-point the store at the account that has just become
-	// known. Nil skips it.
-	OnPaired func() error
 	// Now is the clock the history-backfill cooldowns measure against; nil
 	// means the real clock. Injectable so tests need not sleep.
 	Now func() time.Time

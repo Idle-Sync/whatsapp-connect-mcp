@@ -68,8 +68,8 @@ func (b *Bridge) handleEvent(raw any) {
 		// whatsmeow has already deleted the device; loggedOut wipes the
 		// account and rebuilds on a fresh unpaired one so this same Bridge
 		// (the pointer mcpserv and gate hold) can pair and reconnect without
-		// a process restart.
-		b.loggedOut()
+		// a process restart. Its error is already on the diagnostic stream.
+		_ = b.loggedOut()
 	case *events.StreamReplaced:
 		_, _ = fmt.Fprintln(b.diag,
 			"whatsapp: stream replaced — another process connected with this same session, and this connection is now dead; if this repeats, find and stop the other process")
@@ -80,19 +80,24 @@ func (b *Bridge) handleEvent(raw any) {
 		b.setState(stConnecting)
 		_, _ = fmt.Fprintln(b.diag, "whatsapp: connection lost — reconnecting automatically")
 	case *events.KeepAliveTimeout:
-		b.noteDisconnect("keepalive_timeout")
-		b.setState(stConnecting)
-		_, _ = fmt.Fprintln(b.diag, "whatsapp: server stopped answering keepalives — reconnecting")
-	case *events.KeepAliveRestored:
-		// A ping answered again on the same authenticated socket: whatsmeow
-		// only forces a reconnect (and so a fresh Connected) after three
-		// minutes of failures, so a single missed ping would otherwise
-		// leave the state — and every read, through Ready — stuck. Only
-		// the keepalive path is undone here: a state reached by any other
-		// route (a real disconnect, a logout) has its own way back.
-		if connState(b.state.Load()) == stConnecting && b.LastDisconnect() == "keepalive_timeout" {
-			b.setState(stConnected)
-		}
+		// One unanswered ping, on a socket whatsmeow still holds open and
+		// authenticated — it keeps delivering on it, and only forces a
+		// reconnect after three minutes of silence, which then arrives as
+		// a fresh Connected. Not a lost link, so not a state change: the
+		// reads a missed ping would otherwise lock for a whole ping
+		// interval stay open, and nothing that matters to the lock — a
+		// logout — can be missed, since it is learned on the reconnect.
+		_, _ = fmt.Fprintf(b.diag, "whatsapp: server did not answer a keepalive (%d in a row) — whatsmeow reconnects if this persists\n", evt.ErrorCount)
+	case *events.PairSuccess:
+		// The account is known from this instant — whatsmeow has stored the
+		// identity and will now reconnect, and the link-time history sync
+		// follows on that connection. Remembering it here, not at the
+		// Connected event (which whatsmeow dispatches from a goroutine
+		// after further round-trips, by which time sync nodes are already
+		// being handled), is what has the paired hook — the store attach —
+		// and the end of the post-logout ingest pause in place for the
+		// first of those writes.
+		b.rememberPaired()
 	case *events.ConnectFailure:
 		b.noteDisconnect("connect_failure")
 		b.setState(stOffline)

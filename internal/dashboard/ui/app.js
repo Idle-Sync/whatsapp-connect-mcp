@@ -182,7 +182,7 @@ async function refreshStatus() {
     row(t, ["reconnects", String(s.reconnects)]);
     row(t, ["ingest errors", String(s.ingest_errors)], s.ingest_errors > 0 ? "fail" : "");
     if (s.last_disconnect) row(t, ["last disconnect", s.last_disconnect]);
-    row(t, ["stored", s.chats + " chats · " + s.messages + " messages · " + s.contacts + " contacts · " + s.calls + " calls"]);
+    if (!s.locked) row(t, ["stored", s.chats + " chats · " + s.messages + " messages · " + s.contacts + " contacts · " + s.calls + " calls"]);
     if (!document.getElementById("tab-pair").hidden) renderPair(s);
     return s;
   } catch (e) { return null; }

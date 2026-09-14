@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -51,6 +52,19 @@ func runServe(args []string) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// endRun is how the process asks itself to stop from inside a bridge
+	// hook — see the paired hook below — and restartNeeded turns that stop
+	// into a failing exit status, which is what a background service
+	// restarts on.
+	ctx, endRun := context.WithCancel(ctx)
+	defer endRun()
+	var restartNeeded atomic.Bool
+	exitCode := func(code int) int {
+		if restartNeeded.Load() {
+			return 1
+		}
+		return code
+	}
 
 	dataDir, err := config.Dir()
 	if err != nil {
@@ -138,8 +152,19 @@ func runServe(args []string) int {
 	// The wipe parks the store on the pending directory; whichever way the
 	// next pairing arrives — the dashboard, `setup` in another process,
 	// stdio's pairing wait — this points it back at the account's own file
-	// before the first write for it.
+	// before the first write for it. The one pairing it cannot follow is a
+	// different number's: the trust list, readable chats, media directory
+	// and scheduled sends were all bound to the account this run started
+	// with, and serving a new number on them would mix two accounts. That
+	// case stops the process instead, with a failing status so a service
+	// manager starts it again on the new account.
 	br.OnPaired(func(own string) {
+		if differentAccount(ownJID, own) {
+			fmt.Fprintln(os.Stderr, "serve: paired as a different number than this server started with — stopping so a restart loads that account's own settings, media and schedules (a background service restarts by itself; otherwise run serve again)")
+			restartNeeded.Store(true)
+			endRun()
+			return
+		}
 		if err := attachAccount(dataDir, own, st, os.Stderr); err != nil {
 			fmt.Fprintf(os.Stderr, "serve: %v\n", err)
 		}
@@ -235,13 +260,6 @@ func runServe(args []string) int {
 		dash := dashboard.New(dashboard.Deps{
 			Ctx: ctx, Store: st, Bridge: br, Gate: g, Sched: schedStore,
 			DataDir: dataDir, AccountDir: acct.Dir, Token: token, Version: version.String(),
-			OnPaired: func() error {
-				own, err := accounts.Current(dataDir)
-				if err != nil {
-					return err
-				}
-				return attachAccount(dataDir, own, st, os.Stderr)
-			},
 			Home: home, BinaryPath: binaryPath, HTTPURL: clientURL(*httpAddr),
 			Doctor: func(dctx context.Context) []doctor.Finding {
 				return doctor.Run(dctx, doctor.Env{
@@ -252,19 +270,26 @@ func runServe(args []string) int {
 				})
 			},
 		})
-		return runHTTP(ctx, server, dash, *httpAddr, token, os.Stderr)
+		return exitCode(runHTTP(ctx, server, dash, *httpAddr, token, os.Stderr))
 	}
 
 	// stdio keeps the blocking behavior: one client, no dashboard, no
 	// reason to accept traffic before the session is usable.
 	if err := connectWhenPaired(ctx, br, os.Stderr); err != nil {
 		if errors.Is(err, context.Canceled) {
-			return 0 // shutdown signal while waiting — a clean stop
+			return exitCode(0) // shutdown signal while waiting — a clean stop
 		}
 		fmt.Fprintf(os.Stderr, "serve: %v\n", err)
 		return 1
 	}
-	return runStdio(ctx, server, os.Stderr)
+	return exitCode(runStdio(ctx, server, os.Stderr))
+}
+
+// differentAccount reports whether a pairing as own is for a number other
+// than the one this run started paired as. A run that started unpaired has
+// no previous number, so its first pairing is never "different".
+func differentAccount(startJID, own string) bool {
+	return startJID != "" && accounts.ID(own) != accounts.ID(startJID)
 }
 
 // connectWhenPaired waits for a pairing if none exists (announcing the

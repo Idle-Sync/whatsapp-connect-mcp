@@ -31,10 +31,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Settings — the trust list, readable-chat allowlist and pending scheduled
   sends — are kept for the next pairing. Re-pairing the same number
   therefore starts with an empty history; the phone sends the recent part
-  back at link time and `fetch_older_messages` asks it for the rest. A
-  `poll_new_messages` cursor issued before the wipe is refused as stale
-  afterwards (omit it to start from now) rather than answering "no new
-  messages" until the fresh store grows past it.
+  back at link time and `fetch_older_messages` asks it for the rest.
+  `poll_new_messages` cursors now carry the store's identity, so a cursor
+  issued before the wipe is refused as stale afterwards (omit it to start
+  from now) rather than answering "no new messages" against a store that
+  numbers rows from one again; a cursor from before this version still
+  works. Pairing a *different* number into a running server stops it with
+  a failing status — its trust list, readable chats, media directory and
+  schedules were the previous account's — so a background service starts
+  it again on the new one (run `serve` again by hand otherwise).
+
+- **A single missed keepalive no longer counts as a lost connection.**
+  whatsmeow keeps delivering on that socket and only reconnects after
+  minutes of silence; the state — and with it the read lock above — now
+  changes only on a real disconnect, logout or refusal.
 
 ## [0.3.9] - 2026-09-10
 

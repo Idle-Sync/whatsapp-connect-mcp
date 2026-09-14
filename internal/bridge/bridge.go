@@ -132,6 +132,11 @@ type Bridge struct {
 	onLoggedOut func(ownJID string)
 	onPaired    func(ownJID string)
 
+	// recovering counts the pairing-recovery goroutines a logout has
+	// started, so a test can cancel openCtx and wait for them to stop
+	// before it touches the client the way a real pairing would.
+	recovering sync.WaitGroup
+
 	// Connection-health tracking behind Status(): the lifecycle state (one
 	// of the connState constants), when it was entered, how many times the
 	// session has reconnected after its first Connected, how many inbound
@@ -188,7 +193,7 @@ func Open(ctx context.Context, dataDir string, st Ingest, roots mediapath.Roots)
 		diag: os.Stderr, openCtx: ctx, pairPoll: pairPollInterval,
 		avatarHTTP: &http.Client{Timeout: avatarFetchTimeout},
 	}
-	b.store = &pausedIngest{Ingest: st, paused: b.ingestPaused.Load}
+	b.store = &pausedIngest{next: st, paused: b.ingestPaused.Load}
 	b.setClient(device)
 	if device.ID == nil {
 		b.setState(stUnpaired)
@@ -205,8 +210,12 @@ func Open(ctx context.Context, dataDir string, st Ingest, roots mediapath.Roots)
 // and without this its remaining rows would land in whatever store the
 // bridge is pointed at next. Dropping is silent by design: nothing that
 // arrives for an unpaired device is data anyone may keep.
+//
+// next is a named field, not an embedded interface, on purpose: a method
+// added to Ingest later must be written here too or the build fails, rather
+// than being promoted straight through, past the pause.
 type pausedIngest struct {
-	Ingest
+	next   Ingest
 	paused func() bool
 }
 
@@ -214,49 +223,49 @@ func (p *pausedIngest) UpsertChat(jid, name string, isGroup bool, lastMessageAt 
 	if p.paused() {
 		return nil
 	}
-	return p.Ingest.UpsertChat(jid, name, isGroup, lastMessageAt)
+	return p.next.UpsertChat(jid, name, isGroup, lastMessageAt)
 }
 
 func (p *pausedIngest) UpsertMessage(m store.Message) error {
 	if p.paused() {
 		return nil
 	}
-	return p.Ingest.UpsertMessage(m)
+	return p.next.UpsertMessage(m)
 }
 
 func (p *pausedIngest) UpsertContact(jid, phone, pushName, fullName, businessName string) error {
 	if p.paused() {
 		return nil
 	}
-	return p.Ingest.UpsertContact(jid, phone, pushName, fullName, businessName)
+	return p.next.UpsertContact(jid, phone, pushName, fullName, businessName)
 }
 
 func (p *pausedIngest) UpsertLIDMapping(lid, pn string) error {
 	if p.paused() {
 		return nil
 	}
-	return p.Ingest.UpsertLIDMapping(lid, pn)
+	return p.next.UpsertLIDMapping(lid, pn)
 }
 
 func (p *pausedIngest) MarkRead(chatJID string, ids []string, readAt int64) error {
 	if p.paused() {
 		return nil
 	}
-	return p.Ingest.MarkRead(chatJID, ids, readAt)
+	return p.next.MarkRead(chatJID, ids, readAt)
 }
 
 func (p *pausedIngest) InsertCall(id, peerJID string, ts int64, direction, status string, isVideo bool) error {
 	if p.paused() {
 		return nil
 	}
-	return p.Ingest.InsertCall(id, peerJID, ts, direction, status, isVideo)
+	return p.next.InsertCall(id, peerJID, ts, direction, status, isVideo)
 }
 
 func (p *pausedIngest) FoldLIDs(resolve func(lid string) string) (store.FoldStats, error) {
 	if p.paused() {
 		return store.FoldStats{}, nil
 	}
-	return p.Ingest.FoldLIDs(resolve)
+	return p.next.FoldLIDs(resolve)
 }
 
 // setClient builds a whatsmeow client for device, registers handleEvent on
@@ -311,10 +320,12 @@ func (b *Bridge) remember(own string) {
 // before: at a pairing completed in this process, at one completed by
 // another process (`setup`) and noticed by WaitForPairing, and at a
 // re-pairing after a logout. It runs before events for that account can
-// flow — at the device load for an external pairing, at the Connected
+// flow — at the device load for an external pairing, at the PairSuccess
 // event for an in-process one, which whatsmeow dispatches synchronously
-// ahead of any sync — so what serve does in it (point the message store
-// at the account's own file) is in place for the first write.
+// before it reconnects for the link-time sync — so what serve does in it
+// (point the message store at the account's own file) is in place for the
+// first write. The Connected event remembers the account too, as a
+// backstop, and is a no-op when nothing changed.
 func (b *Bridge) OnPaired(fn func(ownJID string)) {
 	b.clientMu.Lock()
 	b.onPaired = fn
@@ -347,12 +358,21 @@ func (b *Bridge) OnLoggedOut(fn func(ownJID string)) {
 	b.clientMu.Unlock()
 }
 
+// errSessionNotCleared is what a logout returns when WhatsApp has unlinked
+// the device but session.db could not be cleared of it locally.
+var errSessionNotCleared = errors.New("logged out on WhatsApp's servers, but the local session could not be cleared — run `whatsapp-connect-mcp remove`, then `setup`, to pair again")
+
 // loggedOut is the one path every logout goes through: it takes the
 // remembered account (clearing it, so a second signal for the same logout
 // cannot wipe twice), scrubs what whatsmeow leaves behind in the session
 // store, runs the logout hook, and rebuilds the client for a fresh
 // pairing.
-func (b *Bridge) loggedOut() {
+//
+// The account wipe runs whether or not the session store could be
+// cleared: WhatsApp has already unlinked the device, so its data is not
+// this machine's to keep either way. What changes on that failure is what
+// comes after — see the comment there.
+func (b *Bridge) loggedOut() error {
 	b.clientMu.Lock()
 	own := b.pairedJID
 	b.pairedJID = ""
@@ -365,13 +385,23 @@ func (b *Bridge) loggedOut() {
 	b.ingestPaused.Store(true)
 	b.noteDisconnect("logged_out")
 	b.setState(stUnpaired)
-	if err := b.purgeSessionLeftovers(); err != nil {
-		_, _ = fmt.Fprintln(b.diag, "whatsapp: could not clear the session store's leftover rows after the logout — run `whatsapp-connect-mcp remove` to delete it")
-	}
+	purgeErr := b.purgeSessionLeftovers()
 	if hook != nil && own != "" {
 		hook(own)
 	}
+	if purgeErr != nil {
+		// The revoked device may still be in session.db. Re-reading it
+		// would come back "paired" to a device WhatsApp has rejected — and,
+		// through the paired hook, re-create the store just wiped. So: an
+		// unsaved fresh device, no pairing wait, and an error that says
+		// what to do. Nothing reads or ingests until the human acts.
+		_, _ = fmt.Fprintln(b.diag, "whatsapp: could not clear the session store after the logout — run `whatsapp-connect-mcp remove`, then `setup`, to pair again")
+		b.setClient(b.container.NewDevice())
+		b.setState(stUnpaired)
+		return errSessionNotCleared
+	}
 	b.reinitAfterLogout()
+	return nil
 }
 
 // purgeSessionLeftovers clears session.db of everything about the account
@@ -436,7 +466,11 @@ func (b *Bridge) reinitAfterLogout() {
 	}
 	b.setClient(device)
 	b.setState(stUnpaired)
-	go b.recoverPairing()
+	b.recovering.Add(1)
+	go func() {
+		defer b.recovering.Done()
+		b.recoverPairing()
+	}()
 }
 
 // recoverPairing waits (for the process lifetime, if need be) for a new
@@ -674,8 +708,7 @@ func (b *Bridge) Logout(ctx context.Context) error {
 	// whatsmeow has deleted the device store; loggedOut wipes the account
 	// and rebuilds on a fresh unpaired client so the same *Bridge can pair
 	// again without a restart.
-	b.loggedOut()
-	return nil
+	return b.loggedOut()
 }
 
 // Blocklist returns the JIDs the paired account has blocked, fetched live.

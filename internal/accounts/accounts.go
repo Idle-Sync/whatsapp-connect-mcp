@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
 )
@@ -212,13 +213,15 @@ func Current(dataDir string) (string, error) {
 //
 // The caller must have released the message database first (Store.Attach
 // to another file): Windows will not delete a file a handle is open on,
-// and on every other OS the deletion would silently orphan the handle.
-// Anything missing is skipped, not failed — a logout that arrives for an
-// account that never stored anything is still a logout.
+// and on every other OS the deletion would silently orphan the handle. A
+// read still in flight on the released handle keeps the file open a little
+// longer, so a failed deletion is retried for a few seconds before it is
+// reported. Anything missing is skipped, not failed — a logout that
+// arrives for an account that never stored anything is still a logout.
 func Wipe(p Paths) (removed []string, err error) {
 	messages := p.Messages()
 	for _, path := range []string{messages, messages + "-wal", messages + "-shm"} {
-		if err := os.Remove(path); err == nil {
+		if err := removeRetrying(os.Remove, path); err == nil {
 			removed = append(removed, filepath.Base(path))
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return removed, fmt.Errorf("wipe %s: %w", filepath.Base(path), err)
@@ -228,12 +231,36 @@ func Wipe(p Paths) (removed []string, err error) {
 		if _, err := os.Lstat(dir); err != nil {
 			continue
 		}
-		if err := os.RemoveAll(dir); err != nil {
+		if err := removeRetrying(os.RemoveAll, dir); err != nil {
 			return removed, fmt.Errorf("wipe %s: %w", filepath.Base(dir), err)
 		}
 		removed = append(removed, filepath.Base(dir))
 	}
 	return removed, nil
+}
+
+// Retry window for a deletion that fails because the file is still open:
+// closing the store's handle does not wait for a read already in flight
+// (database/sql closes a checked-out connection only when it is returned),
+// and on Windows an open file cannot be deleted. Reads are bounded — the
+// guard has already locked new ones out by the time a wipe runs — so a
+// short retry is enough; a backup's VACUUM is the slow case.
+const (
+	removeWait       = 10 * time.Second
+	removeRetryEvery = 200 * time.Millisecond
+)
+
+// removeRetrying calls remove on path until it succeeds, reports the path
+// as already gone, or removeWait runs out — returning the last error then.
+func removeRetrying(remove func(string) error, path string) error {
+	deadline := time.Now().Add(removeWait)
+	for {
+		err := remove(path)
+		if err == nil || errors.Is(err, os.ErrNotExist) || !time.Now().Before(deadline) {
+			return err
+		}
+		time.Sleep(removeRetryEvery)
+	}
 }
 
 // Root is the directory every account directory sits under. reset deletes

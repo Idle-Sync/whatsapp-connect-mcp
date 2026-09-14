@@ -23,6 +23,11 @@ import (
 // not going to.
 const loginWait = 20 * time.Second
 
+// wipeWait bounds how long logout waits for the account wipe once the
+// logout itself has landed. The wipe retries a busy file for a few seconds
+// (accounts.Wipe), so this comfortably covers it.
+const wipeWait = 30 * time.Second
+
 // runLogout implements the "logout" subcommand: sign this device out on
 // WhatsApp's servers, so the phone stops listing it under Linked devices,
 // and delete what this account received — messages, media, snapshots — the
@@ -75,12 +80,23 @@ func runLogout(args []string) int {
 	}
 	defer func() { _ = br.Close() }()
 	// The wipe's outcome decides this command's: "logged out" with the
-	// data still on disk would be the one thing this must never claim.
-	var wipeErr error
+	// data still on disk would be the one thing this must never claim. The
+	// hook hands its result over a channel because it does not always run
+	// on this goroutine — a logout WhatsApp answers the login with is
+	// dispatched from whatsmeow's — so finish waits for it rather than
+	// reading a variable the wipe may not have written yet.
+	wiped := make(chan error, 1)
 	br.OnLoggedOut(func(own string) {
-		wipeErr = wipeAccount(dataDir, own, st, os.Stdout)
+		wiped <- wipeAccount(dataDir, own, st, os.Stdout)
 	})
 	finish := func() int {
+		var wipeErr error
+		select {
+		case wipeErr = <-wiped:
+		case <-time.After(wipeWait):
+			fmt.Fprintln(os.Stderr, "logout: WhatsApp no longer lists this device, but the local wipe did not finish — run `whatsapp-connect-mcp reset` to remove its data")
+			return 1
+		}
 		if wipeErr != nil {
 			fmt.Fprintf(os.Stderr, "logout: WhatsApp no longer lists this device, but its stored data could not all be deleted: %v\n", wipeErr)
 			return 1

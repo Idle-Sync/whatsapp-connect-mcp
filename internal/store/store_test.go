@@ -32,9 +32,11 @@ func TestOpenUpgradesOlderSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Open() error: %v", err)
 	}
-	// Rewind to schema version 1 by undoing migration 2 by hand.
-	if _, err := s1.conn().Exec(`DROP TABLE lid_map`); err != nil {
-		t.Fatalf("drop lid_map: %v", err)
+	// Rewind to schema version 1 by undoing migrations 2 and 3 by hand.
+	for _, stmt := range []string{`DROP TABLE lid_map`, `DROP TABLE store_meta`} {
+		if _, err := s1.conn().Exec(stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
 	}
 	if _, err := s1.conn().Exec(`UPDATE schema_version SET version = 1`); err != nil {
 		t.Fatalf("rewind version: %v", err)

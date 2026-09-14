@@ -89,9 +89,10 @@ connect at once.
 > update. On a headless Linux box, add `loginctl enable-linger` so the
 > service outlives your login session. On Windows, the service runs as a
 > minimized console window that appears at user logon (not boot); closing the
-> window stops the server. There is no automatic restart on crash (serve's
-> unpaired state waits idle rather than exiting, so the common failure mode
-> never exits anyway). Creating the task may require an elevated
+> window stops the server. On macOS and Linux the service is started again
+> after a failing exit, not after a clean stop; on Windows there is no
+> automatic restart (serve's unpaired state waits idle rather than exiting,
+> so the common failure mode never exits anyway). Creating the task may require an elevated
 > (Administrator) terminal.
 
 `setup` then asks what those clients may read: **every chat** (the
@@ -482,9 +483,10 @@ integrity check still work.
 
 This is what stops a machine that was off, asleep or offline from serving
 a history WhatsApp has since revoked: it cannot show anything until it has
-asked, and if it cannot ask, it shows nothing. A short network blip is a
-short lock, nothing more. The cost is deliberate: stored messages cannot
-be browsed while the machine is offline.
+asked, and if it cannot ask, it shows nothing. A dropped connection is a
+lock until it is back; a single unanswered ping on a live connection is
+not. The cost is deliberate: stored messages cannot be browsed while the
+machine is offline.
 
 ### What a logout does
 
@@ -499,7 +501,15 @@ says why). Settings (`account.json`) and pending scheduled sends are kept.
 Re-pairing the same number therefore starts with an empty history. The
 phone sends recent chats back at link time (`--full-history` widens that),
 and `fetch_older_messages` asks it for anything older, chat by chat. What
-the phone no longer holds cannot be recovered by asking.
+the phone no longer holds cannot be recovered by asking. A
+`poll_new_messages` cursor from before the wipe is refused as stale — omit
+it to watch from now.
+
+Pairing a *different* number into a running server stops the server with
+a failing exit status: its trust list, readable chats, media directory and
+scheduled sends were the previous account's. A background service
+(`service install`) starts it again on the new account by itself on macOS
+and Linux; otherwise run `serve` again.
 
 `remove` and `reset` are unchanged: local-only, on your say-so.
 

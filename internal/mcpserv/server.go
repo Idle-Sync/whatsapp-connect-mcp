@@ -53,6 +53,9 @@ type Store interface {
 	OldestMessage(chatJID string) (store.MessageRow, bool, error)
 	CountMessagesOlderThan(chatJID string, ts int64) (int, error)
 	LatestRowID() (int64, error)
+	// Generation identifies the database file behind the store; it changes
+	// only when the file is replaced (a logout wipe, then a re-pairing).
+	Generation() (string, error)
 	MessagesAfterRowID(chatJID string, afterRowID int64, includeOwn bool, limit int) ([]store.MessageRow, int64, error)
 	TailRowID(chatJID string, includeOwn bool, n int) (int64, error)
 	Calls(peerJID string, beforeTS, afterTS int64, limit int) ([]store.CallRow, error)

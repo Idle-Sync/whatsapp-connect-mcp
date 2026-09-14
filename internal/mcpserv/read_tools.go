@@ -792,27 +792,16 @@ func (d *toolDeps) pollNewMessages(ctx context.Context, req *mcp.CallToolRequest
 		if err != nil {
 			return nil, nil, err
 		}
-		return textResult(fmt.Sprintf(
-			"watching from now — pass next_cursor back to receive what arrives after this point\nnext_cursor: %d",
-			watermark,
-		)), nil, nil
-	default:
-		var err error
-		cursor, err = strconv.ParseInt(in.Cursor, 10, 64)
-		if err != nil || cursor < 0 {
-			return nil, nil, errors.New("invalid cursor — pass the next_cursor value from a previous poll_new_messages call, or omit it to start from now")
-		}
-		// A cursor past the end of the store came from a store that no
-		// longer exists: a logout wiped it and the re-pairing numbers rows
-		// from one again. Replaying it would answer "no new messages"
-		// until that many rows had accumulated, silently — so it is
-		// refused, and the caller told to start over.
-		latest, err := d.st.LatestRowID()
+		next, err := d.encodeCursor(watermark)
 		if err != nil {
 			return nil, nil, err
 		}
-		if cursor > latest {
-			return nil, nil, errors.New("stale cursor — this server's stored history was reset since that cursor was issued; omit cursor to start from now")
+		return textResult("watching from now — pass next_cursor back to receive what arrives after this point\nnext_cursor: " + next), nil, nil
+	default:
+		var err error
+		cursor, err = d.decodeCursor(in.Cursor)
+		if err != nil {
+			return nil, nil, err
 		}
 	}
 
@@ -833,15 +822,19 @@ func (d *toolDeps) pollNewMessages(ctx context.Context, req *mcp.CallToolRequest
 			for i, m := range rows {
 				rendered[i] = renderMessageRow(m)
 			}
-			return textResult(Banner(strings.Join(rendered, "\n")) + fmt.Sprintf("\nnext_cursor: %d", next)), nil, nil
+			encoded, err := d.encodeCursor(next)
+			if err != nil {
+				return nil, nil, err
+			}
+			return textResult(Banner(strings.Join(rendered, "\n")) + "\nnext_cursor: " + encoded), nil, nil
 		}
 
 		if !time.Now().Add(pollEvery).Before(deadline) {
-			return textResult(fmt.Sprintf("no new messages\nnext_cursor: %d", cursor)), nil, nil
+			return d.noNewMessages(cursor)
 		}
 		select {
 		case <-ctx.Done():
-			return textResult(fmt.Sprintf("no new messages\nnext_cursor: %d", cursor)), nil, nil
+			return d.noNewMessages(cursor)
 		case <-time.After(pollEvery):
 		}
 
@@ -889,4 +882,60 @@ func (d *toolDeps) doctor(ctx context.Context, _ *mcp.CallToolRequest, _ struct{
 	// content, so unlike every other tool's result they are not
 	// banner-wrapped.
 	return textResult(doctor.Render(findings)), nil, nil
+}
+
+// errStaleCursor answers a cursor stamped with another database's
+// generation: the store it came from was wiped (a logout) and this is the
+// fresh one a re-pairing created, numbering rows from one again. Replaying
+// the old row id here would report "no new messages" until the new store
+// grew past it — silently — so the cursor is refused instead.
+var errStaleCursor = errors.New("stale cursor — this server's stored history was reset since that cursor was issued; omit cursor to start from now")
+
+// encodeCursor renders a poll cursor: the store's generation and the row
+// id, joined by a colon. The generation is what lets decodeCursor tell a
+// cursor from a since-replaced database apart from a live one; the row id
+// alone cannot, since row ids can shrink (LID folding deletes rows) and a
+// fresh store's ids eventually overtake any old cursor. A store with no
+// generation (a test double) renders the bare row id.
+func (d *toolDeps) encodeCursor(rowID int64) (string, error) {
+	gen, err := d.st.Generation()
+	if err != nil {
+		return "", err
+	}
+	if gen == "" {
+		return strconv.FormatInt(rowID, 10), nil
+	}
+	return gen + ":" + strconv.FormatInt(rowID, 10), nil
+}
+
+// decodeCursor parses what encodeCursor rendered. A bare row id (the form
+// cursors took before generations existed) is accepted as-is, so an agent
+// mid-poll across an upgrade keeps its position; a stamped cursor must
+// carry this store's generation.
+func (d *toolDeps) decodeCursor(cursor string) (int64, error) {
+	rowPart := cursor
+	if i := strings.IndexByte(cursor, ':'); i >= 0 {
+		gen, err := d.st.Generation()
+		if err != nil {
+			return 0, err
+		}
+		if cursor[:i] != gen {
+			return 0, errStaleCursor
+		}
+		rowPart = cursor[i+1:]
+	}
+	rowID, err := strconv.ParseInt(rowPart, 10, 64)
+	if err != nil || rowID < 0 {
+		return 0, errors.New("invalid cursor — pass the next_cursor value from a previous poll_new_messages call, or omit it to start from now")
+	}
+	return rowID, nil
+}
+
+// noNewMessages is the empty poll result, echoing the cursor back stamped.
+func (d *toolDeps) noNewMessages(cursor int64) (*mcp.CallToolResult, any, error) {
+	encoded, err := d.encodeCursor(cursor)
+	if err != nil {
+		return nil, nil, err
+	}
+	return textResult("no new messages\nnext_cursor: " + encoded), nil, nil
 }

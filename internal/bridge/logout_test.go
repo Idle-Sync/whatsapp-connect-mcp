@@ -40,12 +40,11 @@ func TestReadyOnlyWhileConnected(t *testing.T) {
 	}
 
 	for name, evt := range map[string]any{
-		"Disconnected":     &events.Disconnected{},
-		"KeepAliveTimeout": &events.KeepAliveTimeout{},
-		"StreamReplaced":   &events.StreamReplaced{},
-		"ConnectFailure":   &events.ConnectFailure{},
-		"TemporaryBan":     &events.TemporaryBan{},
-		"ClientOutdated":   &events.ClientOutdated{},
+		"Disconnected":   &events.Disconnected{},
+		"StreamReplaced": &events.StreamReplaced{},
+		"ConnectFailure": &events.ConnectFailure{},
+		"TemporaryBan":   &events.TemporaryBan{},
+		"ClientOutdated": &events.ClientOutdated{},
 	} {
 		b.handleEvent(&events.Connected{})
 		b.handleEvent(evt)
@@ -178,33 +177,77 @@ func TestConnectedRemembersInProcessPairing(t *testing.T) {
 	}
 }
 
-// TestKeepAliveRestoredUnlocksReads: a single missed ping drops the state
-// to connecting without whatsmeow dropping the socket, and the ping that
-// answers next brings only KeepAliveRestored — no Connected. Ready must
-// follow it back, or one Wi-Fi hiccup locks every read until a restart.
-func TestKeepAliveRestoredUnlocksReads(t *testing.T) {
+// loggedOutBridge is newTestBridge for tests that log the bridge out and
+// then emulate an in-process re-pairing by writing the client's identity
+// the way whatsmeow does. A logout starts the pairing-recovery goroutine,
+// which polls that same identity; settle cancels the bridge's context and
+// waits for it, so the test's write is not a data race against it.
+func loggedOutBridge(t *testing.T) (*Bridge, *fakeIngest, func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	fake := &fakeIngest{}
+	b, err := Open(ctx, t.TempDir(), fake, mediapath.Roots{})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { cancel(); _ = b.Close() })
+	b.pairPoll = time.Hour
+	return b, fake, func() { cancel(); b.recovering.Wait() }
+}
+
+// TestKeepAliveTimeoutKeepsReadsOpen: one unanswered ping is not a lost
+// link — whatsmeow keeps delivering on that socket and only reconnects
+// after minutes of silence, which then arrives as a fresh Connected. A
+// missed ping must therefore neither lock reads nor change the state.
+func TestKeepAliveTimeoutKeepsReadsOpen(t *testing.T) {
 	b, _ := newTestBridge(t)
 	b.handleEvent(&events.Connected{})
-	b.handleEvent(&events.KeepAliveTimeout{})
-	if b.Ready() {
-		t.Fatal("Ready after a keepalive timeout")
-	}
-	b.handleEvent(&events.KeepAliveRestored{})
+	b.handleEvent(&events.KeepAliveTimeout{ErrorCount: 1})
 	if !b.Ready() {
-		t.Fatal("not Ready after the keepalive was restored")
+		t.Fatal("a single missed keepalive locked reads")
+	}
+	if got := b.Status().State; got != "connected" {
+		t.Fatalf("state after a missed keepalive = %q, want connected", got)
+	}
+}
+
+// TestPairSuccessUnpausesIngestBeforeConnected: after a logout the ingest
+// pause must end at the pairing itself, not at the Connected event —
+// whatsmeow dispatches Connected from a goroutine after further
+// round-trips, by which time the link-time history sync is already being
+// handled, and every row of it would otherwise be dropped. The paired
+// hook (serve's store attach) fires at the same moment, before any write.
+func TestPairSuccessUnpausesIngestBeforeConnected(t *testing.T) {
+	b, fake, settle := loggedOutBridge(t)
+	var paired []string
+	b.OnPaired(func(own string) { paired = append(paired, own) })
+	msg := func() *events.Message {
+		return messageEvent(dmSource(false), "Alice", &waE2E.Message{Conversation: proto.String("hi")})
 	}
 
-	// Only the keepalive path is undone: a real disconnect, or a logout,
-	// is not reversed by a stray restored event.
-	b.handleEvent(&events.Disconnected{})
-	b.handleEvent(&events.KeepAliveRestored{})
-	if b.Ready() {
-		t.Fatal("KeepAliveRestored overrode a real disconnect")
-	}
 	b.handleEvent(&events.LoggedOut{})
-	b.handleEvent(&events.KeepAliveRestored{})
-	if b.Ready() {
-		t.Fatal("KeepAliveRestored overrode a logout")
+	b.handleEvent(msg())
+	if len(fake.messages) != 0 {
+		t.Fatalf("a write after the logout was stored: %d messages, want 0", len(fake.messages))
+	}
+
+	// In-process pairing: whatsmeow fills the identity in on the existing
+	// client and dispatches PairSuccess, then reconnects.
+	settle()
+	jid := types.JID{User: "15551234567", Server: types.DefaultUserServer}
+	b.wa().Store.ID = &jid
+	b.handleEvent(&events.PairSuccess{ID: jid})
+	if want := []string{"15551234567@s.whatsapp.net"}; len(paired) != 1 || paired[0] != want[0] {
+		t.Fatalf("paired hook calls at PairSuccess = %v, want %v", paired, want)
+	}
+	b.handleEvent(msg()) // history-sync traffic, before Connected
+	if len(fake.messages) != 1 {
+		t.Fatalf("a write between PairSuccess and Connected was dropped: %d messages, want 1", len(fake.messages))
+	}
+
+	b.handleEvent(&events.Connected{})
+	if len(paired) != 1 {
+		t.Fatalf("Connected re-fired the paired hook for the same pairing: %v", paired)
 	}
 }
 
@@ -247,7 +290,7 @@ func TestIngestPausedAfterLogoutUntilRepaired(t *testing.T) {
 // one completed in this process (identity filled in, then Connected), and
 // again after a logout — but not for every Connected on the same pairing.
 func TestOnPairedFiresOnceForEachNewPairing(t *testing.T) {
-	b, _ := newTestBridge(t)
+	b, _, settle := loggedOutBridge(t)
 	var paired []string
 	b.OnPaired(func(own string) { paired = append(paired, own) })
 
@@ -262,6 +305,7 @@ func TestOnPairedFiresOnceForEachNewPairing(t *testing.T) {
 	}
 
 	b.handleEvent(&events.LoggedOut{})
+	settle()
 	b.wa().Store.ID = &types.JID{User: "15551234567", Server: types.DefaultUserServer} // in-process re-pair
 	b.handleEvent(&events.Connected{})
 	if len(paired) != 2 {

@@ -63,6 +63,7 @@ type fakeStore struct {
 
 	latestRowIDRet int64
 	latestRowIDErr error
+	generation     string
 
 	afterRowIDCalls      int
 	afterRowIDArg        int64
@@ -142,6 +143,10 @@ func (f *fakeStore) MediaMessageIDs(_ string, before, after int64, kind string, 
 func (f *fakeStore) LatestRowID() (int64, error) {
 	return f.latestRowIDRet, f.latestRowIDErr
 }
+
+// generation is what Generation answers; empty (the default) renders bare
+// row-id cursors, which is what the older poll tests assert on.
+func (f *fakeStore) Generation() (string, error) { return f.generation, nil }
 
 func (f *fakeStore) MessagesAfterRowID(chatJID string, afterRowID int64, includeOwn bool, _ int) ([]store.MessageRow, int64, error) {
 	f.afterRowIDCalls++
@@ -1272,23 +1277,37 @@ func TestListMessagesRendersTimestampsInRequestedTZ(t *testing.T) {
 	}
 }
 
-// A cursor beyond the store's latest row came from a store that has since
-// been wiped and re-created (a logout, then a re-pairing); replaying it
-// would report "no new messages" indefinitely. It is refused instead.
-func TestPollNewMessagesRejectsCursorFromAWipedStore(t *testing.T) {
-	st := &fakeStore{latestRowIDRet: 41}
+// Cursors carry the store's generation, so one issued against a database
+// that has since been wiped and re-created (a logout, then a re-pairing)
+// is refused rather than replayed against row ids that mean something
+// else now. A bare row id — the pre-generation cursor form — still works.
+func TestPollNewMessagesCursorsCarryTheStoreGeneration(t *testing.T) {
+	st := &fakeStore{latestRowIDRet: 41, generation: "g1"}
 	d := &toolDeps{st: st, live: &fakeLive{}}
 
-	_, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "48213"})
+	result, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{})
+	if err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	if text := resultText(t, result); !strings.Contains(text, "next_cursor: g1:41") {
+		t.Fatalf("bootstrap result = %q, want a generation-stamped cursor", text)
+	}
+
+	_, _, err = d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "g0:48213"})
 	if err == nil || !strings.Contains(err.Error(), "stale cursor") {
-		t.Fatalf("error = %v, want a stale-cursor error", err)
+		t.Fatalf("cursor from another generation: err = %v, want a stale-cursor error", err)
 	}
 	if st.afterRowIDCalls != 0 {
 		t.Fatal("a stale cursor must be refused before any message query")
 	}
 
-	// A cursor at the watermark is fine — that is the steady state.
-	if _, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "41"}); err != nil {
-		t.Fatalf("cursor at the watermark: %v", err)
+	for _, live := range []string{"g1:41", "41"} {
+		result, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: live})
+		if err != nil {
+			t.Fatalf("live cursor %q: %v", live, err)
+		}
+		if text := resultText(t, result); !strings.Contains(text, "next_cursor: g1:41") {
+			t.Fatalf("live cursor %q result = %q, want the stamped cursor echoed back", live, text)
+		}
 	}
 }

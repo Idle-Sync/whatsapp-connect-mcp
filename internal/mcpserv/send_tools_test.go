@@ -93,6 +93,7 @@ func (f *sendFakeStore) Calls(string, int64, int64, int) ([]store.CallRow, error
 func (f *sendFakeStore) CountMessagesOlderThan(string, int64) (int, error)        { return 0, nil }
 func (f *sendFakeStore) TailRowID(string, bool, int) (int64, error)               { return 0, nil }
 func (f *sendFakeStore) LatestRowID() (int64, error)                              { return 0, nil }
+func (f *sendFakeStore) Generation() (string, error)                              { return "", nil }
 func (f *sendFakeStore) MessagesAfterRowID(string, int64, bool, int) ([]store.MessageRow, int64, error) {
 	return nil, 0, nil
 }

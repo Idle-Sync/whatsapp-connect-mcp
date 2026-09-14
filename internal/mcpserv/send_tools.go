@@ -161,6 +161,9 @@ type sendMessageInput struct {
 
 func (d *sendDeps) sendMessage(ctx context.Context, _ *mcp.CallToolRequest, in sendMessageInput) (*mcp.CallToolResult, any, error) {
 	delivery := gate.Delivery{Kind: "text", To: in.To, Text: in.Text, QuotedID: in.QuoteMessageID}
+	if err := refuseWhileLocked(d.st); err != nil {
+		return nil, nil, err
+	}
 	res, err := d.g.Submit(ctx, delivery, in.DraftToken, resolveContactName(d.st))
 	if err != nil {
 		return nil, nil, err
@@ -180,6 +183,9 @@ func (d *sendDeps) sendMedia(ctx context.Context, _ *mcp.CallToolRequest, in sen
 		return nil, nil, err
 	}
 	delivery := gate.Delivery{Kind: "media", To: in.To, Path: in.Path, Text: in.Caption}
+	if err := refuseWhileLocked(d.st); err != nil {
+		return nil, nil, err
+	}
 	res, err := d.g.Submit(ctx, delivery, in.DraftToken, resolveContactName(d.st))
 	if err != nil {
 		return nil, nil, err
@@ -198,6 +204,9 @@ func (d *sendDeps) sendVoiceNote(ctx context.Context, _ *mcp.CallToolRequest, in
 		return nil, nil, err
 	}
 	delivery := gate.Delivery{Kind: "voice", To: in.To, Path: in.Path}
+	if err := refuseWhileLocked(d.st); err != nil {
+		return nil, nil, err
+	}
 	res, err := d.g.Submit(ctx, delivery, in.DraftToken, resolveContactName(d.st))
 	if err != nil {
 		return nil, nil, err
@@ -218,6 +227,9 @@ func (d *sendDeps) sendReaction(ctx context.Context, _ *mcp.CallToolRequest, in 
 		return nil, nil, err
 	}
 	delivery := gate.Delivery{Kind: "reaction", To: in.ChatJID, Text: in.Emoji, QuotedID: in.MessageID, Author: author}
+	if err := refuseWhileLocked(d.st); err != nil {
+		return nil, nil, err
+	}
 	res, err := d.g.Submit(ctx, delivery, in.DraftToken, resolveContactName(d.st))
 	if err != nil {
 		return nil, nil, err
@@ -234,6 +246,9 @@ type editMessageInput struct {
 
 func (d *sendDeps) editMessage(ctx context.Context, _ *mcp.CallToolRequest, in editMessageInput) (*mcp.CallToolResult, any, error) {
 	delivery := gate.Delivery{Kind: "edit", To: in.ChatJID, QuotedID: in.MessageID, Text: in.Text}
+	if err := refuseWhileLocked(d.st); err != nil {
+		return nil, nil, err
+	}
 	res, err := d.g.Submit(ctx, delivery, in.DraftToken, resolveContactName(d.st))
 	if err != nil {
 		return nil, nil, err
@@ -256,6 +271,9 @@ func (d *sendDeps) deleteMessage(ctx context.Context, _ *mcp.CallToolRequest, in
 		return nil, nil, err
 	}
 	delivery := gate.Delivery{Kind: "revoke", To: in.ChatJID, QuotedID: in.MessageID, Author: author}
+	if err := refuseWhileLocked(d.st); err != nil {
+		return nil, nil, err
+	}
 	res, err := d.g.Submit(ctx, delivery, in.DraftToken, resolveContactName(d.st))
 	if err != nil {
 		return nil, nil, err
@@ -276,6 +294,9 @@ func (d *sendDeps) createPoll(ctx context.Context, _ *mcp.CallToolRequest, in cr
 		Kind: "poll", To: in.To, Text: in.Question,
 		Options: in.Options, SelectableCount: in.SelectableCount,
 	}
+	if err := refuseWhileLocked(d.st); err != nil {
+		return nil, nil, err
+	}
 	res, err := d.g.Submit(ctx, delivery, in.DraftToken, resolveContactName(d.st))
 	if err != nil {
 		return nil, nil, err
@@ -290,6 +311,9 @@ type blockContactInput struct {
 
 func (d *sendDeps) blockContact(ctx context.Context, _ *mcp.CallToolRequest, in blockContactInput) (*mcp.CallToolResult, any, error) {
 	delivery := gate.Delivery{Kind: "block", To: in.JID}
+	if err := refuseWhileLocked(d.st); err != nil {
+		return nil, nil, err
+	}
 	res, err := d.g.Submit(ctx, delivery, in.DraftToken, resolveContactName(d.st))
 	if err != nil {
 		return nil, nil, err
@@ -304,6 +328,9 @@ type unblockContactInput struct {
 
 func (d *sendDeps) unblockContact(ctx context.Context, _ *mcp.CallToolRequest, in unblockContactInput) (*mcp.CallToolResult, any, error) {
 	delivery := gate.Delivery{Kind: "unblock", To: in.JID}
+	if err := refuseWhileLocked(d.st); err != nil {
+		return nil, nil, err
+	}
 	res, err := d.g.Submit(ctx, delivery, in.DraftToken, resolveContactName(d.st))
 	if err != nil {
 		return nil, nil, err
@@ -326,6 +353,9 @@ func (d *sendDeps) markRead(ctx context.Context, _ *mcp.CallToolRequest, in mark
 		return nil, nil, err
 	}
 
+	if err := refuseWhileLocked(d.st); err != nil {
+		return nil, nil, err
+	}
 	resolve := resolveContactName(d.st)
 	previews := make([]string, 0, len(groups))
 	for _, grp := range groups {
@@ -393,6 +423,19 @@ func resolveMessageAuthor(st Store, chatJID, id string) (string, error) {
 // different contact than the one that owns this exact JID. A JID that
 // resolves through neither path returns "", which callers fall back to the
 // bare JID for.
+// refuseWhileLocked is the check every send and schedule runs before it
+// builds a delivery: with the store locked (no confirmed WhatsApp
+// connection) the recipient lookup behind the confirmation preview cannot
+// answer, and a draft that names a bare number is exactly the kind of
+// half-answer the lock exists to prevent. Any read serves as the probe;
+// the cheapest content-bearing one is used.
+func refuseWhileLocked(st Store) error {
+	if _, err := st.LatestRowID(); errors.Is(err, store.ErrLocked) {
+		return err
+	}
+	return nil
+}
+
 func resolveContactName(st Store) func(jid string) string {
 	return func(jid string) string {
 		if jid == "" {
