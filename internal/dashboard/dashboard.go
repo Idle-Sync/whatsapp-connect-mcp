@@ -253,6 +253,16 @@ func (h *Handler) storeError(w http.ResponseWriter, err error, category string) 
 	h.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": category})
 }
 
+// locked reports store.ErrLocked when the store is locked, nil otherwise.
+// For views whose content does not come from the store — draft and
+// schedule previews, which name contacts and quote text all the same.
+func (h *Handler) locked() error {
+	if _, err := h.deps.Store.Counts(); errors.Is(err, store.ErrLocked) {
+		return err
+	}
+	return nil
+}
+
 func (h *Handler) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	st := h.deps.Bridge.Status()
 	// A locked store is still a status worth showing — it is the status —

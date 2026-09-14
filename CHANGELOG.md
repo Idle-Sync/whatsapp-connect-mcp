@@ -28,23 +28,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   message database, downloaded media and backup snapshots are deleted from
   this machine, and the rows whatsmeow's own logout leaves in the session
   store (privacy tokens naming each contact, the LID map) are emptied.
-  Settings — the trust list, readable-chat allowlist and pending scheduled
-  sends — are kept for the next pairing. Re-pairing the same number
+  Pending drafts and scheduled sends are discarded with it; settings — the
+  trust list and readable-chat allowlist — are kept for the next pairing. Re-pairing the same number
   therefore starts with an empty history; the phone sends the recent part
   back at link time and `fetch_older_messages` asks it for the rest.
   `poll_new_messages` cursors now carry the store's identity, so a cursor
   issued before the wipe is refused as stale afterwards (omit it to start
   from now) rather than answering "no new messages" against a store that
   numbers rows from one again; a cursor from before this version still
-  works. Pairing a *different* number into a running server stops it with
-  a failing status — its trust list, readable chats, media directory and
-  schedules were the previous account's — so a background service starts
-  it again on the new one (run `serve` again by hand otherwise).
+  works. Pairing into a running server — a first pairing, or a different
+  number — stops it with a failing status so that it comes back bound to
+  that account's directory from the start; a background service restarts
+  it by itself (run `serve` again by hand otherwise). Re-pairing the same
+  number needs no restart.
 
-- **A single missed keepalive no longer counts as a lost connection.**
-  whatsmeow keeps delivering on that socket and only reconnects after
-  minutes of silence; the state — and with it the read lock above — now
-  changes only on a real disconnect, logout or refusal.
+- **Keepalives: one miss is a blip, two are a lock.** whatsmeow keeps
+  delivering on a socket that missed one ping, but a socket that died
+  quietly (sleep, a dropped NAT flow) is only ever reported this way, so
+  reads lock after two unanswered keepalives and unlock when one answers
+  again or the connection is remade.
 
 ## [0.3.9] - 2026-09-10
 

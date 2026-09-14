@@ -412,17 +412,6 @@ func resolveMessageAuthor(st Store, chatJID, id string) (string, error) {
 	return rows[0].SenderJID, nil
 }
 
-// resolveContactName returns the gate's name-resolution closure. The
-// primary lookup is Store.Chat(jid): every send target (a 1:1 recipient or
-// a group) is a chat in its own right, and Chat holds the display name for
-// both. Only when Chat has no row, or the row carries no name, does it fall
-// back to SearchContacts — matching the JID's local part (the phone number
-// before "@") against contact phone numbers, then confirming the returned
-// contact's JID is an exact match before trusting its name, since
-// SearchContacts is a substring match and could otherwise return a
-// different contact than the one that owns this exact JID. A JID that
-// resolves through neither path returns "", which callers fall back to the
-// bare JID for.
 // refuseWhileLocked is the check every send and schedule runs before it
 // builds a delivery: with the store locked (no confirmed WhatsApp
 // connection) the recipient lookup behind the confirmation preview cannot
@@ -436,6 +425,17 @@ func refuseWhileLocked(st Store) error {
 	return nil
 }
 
+// resolveContactName returns the gate's name-resolution closure. The
+// primary lookup is Store.Chat(jid): every send target (a 1:1 recipient or
+// a group) is a chat in its own right, and Chat holds the display name for
+// both. Only when Chat has no row, or the row carries no name, does it fall
+// back to SearchContacts — matching the JID's local part (the phone number
+// before "@") against contact phone numbers, then confirming the returned
+// contact's JID is an exact match before trusting its name, since
+// SearchContacts is a substring match and could otherwise return a
+// different contact than the one that owns this exact JID. A JID that
+// resolves through neither path returns "", which callers fall back to the
+// bare JID for.
 func resolveContactName(st Store) func(jid string) string {
 	return func(jid string) string {
 		if jid == "" {

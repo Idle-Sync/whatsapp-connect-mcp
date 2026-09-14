@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -195,19 +196,76 @@ func loggedOutBridge(t *testing.T) (*Bridge, *fakeIngest, func()) {
 	return b, fake, func() { cancel(); b.recovering.Wait() }
 }
 
-// TestKeepAliveTimeoutKeepsReadsOpen: one unanswered ping is not a lost
-// link — whatsmeow keeps delivering on that socket and only reconnects
-// after minutes of silence, which then arrives as a fresh Connected. A
-// missed ping must therefore neither lock reads nor change the state.
-func TestKeepAliveTimeoutKeepsReadsOpen(t *testing.T) {
+// TestKeepAliveMissesLockAfterTwo: one unanswered ping is a blip and must
+// not lock reads; two in a row is a link nothing has confirmed — and the
+// only signal for a socket that died quietly, since whatsmeow's forced
+// reconnect after three minutes dispatches no Disconnected. A ping that
+// answers again unlocks, since no Connected will follow on the same
+// socket; a real disconnect or a logout is not undone by it.
+func TestKeepAliveMissesLockAfterTwo(t *testing.T) {
 	b, _ := newTestBridge(t)
 	b.handleEvent(&events.Connected{})
 	b.handleEvent(&events.KeepAliveTimeout{ErrorCount: 1})
 	if !b.Ready() {
 		t.Fatal("a single missed keepalive locked reads")
 	}
-	if got := b.Status().State; got != "connected" {
-		t.Fatalf("state after a missed keepalive = %q, want connected", got)
+	b.handleEvent(&events.KeepAliveTimeout{ErrorCount: 2})
+	if b.Ready() {
+		t.Fatal("two missed keepalives left reads open")
+	}
+	b.handleEvent(&events.KeepAliveRestored{})
+	if !b.Ready() {
+		t.Fatal("reads still locked after the keepalive was restored")
+	}
+
+	b.handleEvent(&events.Disconnected{})
+	b.handleEvent(&events.KeepAliveRestored{})
+	if b.Ready() {
+		t.Fatal("KeepAliveRestored overrode a real disconnect")
+	}
+}
+
+// TestPairedHookRefusalKeepsIngestPaused: when the paired hook cannot
+// serve the account (serve stops for a restart), nothing may be written —
+// the store is still pointed at the pending file.
+func TestPairedHookRefusalKeepsIngestPaused(t *testing.T) {
+	b, fake, settle := loggedOutBridge(t)
+	b.OnPaired(func(string) error { return errors.New("restart required") })
+	b.handleEvent(&events.LoggedOut{})
+	settle()
+
+	jid := types.JID{User: "15551234567", Server: types.DefaultUserServer}
+	b.wa().Store.ID = &jid
+	b.handleEvent(&events.PairSuccess{ID: jid})
+	b.handleEvent(&events.Connected{})
+	b.handleEvent(messageEvent(dmSource(false), "Alice", &waE2E.Message{Conversation: proto.String("hi")}))
+	if len(fake.messages) != 0 {
+		t.Fatalf("%d messages stored after the paired hook refused the account, want 0", len(fake.messages))
+	}
+}
+
+// TestReplacedClientCannotReachTheBridge: a client swapped out by a logout
+// re-init must lose its handler, or a late event from its own goroutines
+// (a duplicate LoggedOut from the old stream) would act on the new
+// pairing. Proven through whatsmeow's own registration count.
+func TestReplacedClientCannotReachTheBridge(t *testing.T) {
+	b, _, settle := loggedOutBridge(t)
+	pairContainer(t, b)
+	if err := b.ReloadDevice(context.Background()); err != nil {
+		t.Fatalf("ReloadDevice: %v", err)
+	}
+	old, oldID := b.wa(), b.handlerID
+
+	b.handleEvent(&events.LoggedOut{})
+	settle()
+	if b.wa() == old {
+		t.Fatal("precondition: the logout did not replace the client")
+	}
+	// RemoveEventHandler reports whether a registration was found — false
+	// here means setClient already took the bridge's handler off the old
+	// client, so nothing it dispatches from now on can reach handleEvent.
+	if old.RemoveEventHandler(oldID) {
+		t.Fatal("the replaced client still had the bridge's handler registered")
 	}
 }
 
@@ -220,7 +278,7 @@ func TestKeepAliveTimeoutKeepsReadsOpen(t *testing.T) {
 func TestPairSuccessUnpausesIngestBeforeConnected(t *testing.T) {
 	b, fake, settle := loggedOutBridge(t)
 	var paired []string
-	b.OnPaired(func(own string) { paired = append(paired, own) })
+	b.OnPaired(func(own string) error { paired = append(paired, own); return nil })
 	msg := func() *events.Message {
 		return messageEvent(dmSource(false), "Alice", &waE2E.Message{Conversation: proto.String("hi")})
 	}
@@ -292,7 +350,7 @@ func TestIngestPausedAfterLogoutUntilRepaired(t *testing.T) {
 func TestOnPairedFiresOnceForEachNewPairing(t *testing.T) {
 	b, _, settle := loggedOutBridge(t)
 	var paired []string
-	b.OnPaired(func(own string) { paired = append(paired, own) })
+	b.OnPaired(func(own string) error { paired = append(paired, own); return nil })
 
 	pairContainer(t, b)
 	if err := b.ReloadDevice(context.Background()); err != nil {

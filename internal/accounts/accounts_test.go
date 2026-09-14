@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The directory name is the number, so re-pairing the same number lands
@@ -214,5 +215,51 @@ func TestWipeDeletesReceivedDataAndKeepsSettings(t *testing.T) {
 	// Nothing left to wipe is not an error.
 	if removed, err := Wipe(p); err != nil || len(removed) != 0 {
 		t.Fatalf("second Wipe = %v, %v; want nothing removed and no error", removed, err)
+	}
+}
+
+// A path the wipe cannot delete must not stop it: the media and the
+// backup snapshots (full copies of the message database) are removed even
+// when messages.db is stuck, and the error names what was not.
+func TestWipeKeepsGoingPastAFailure(t *testing.T) {
+	prevWait, prevEvery, prevFile := removeWait, removeRetryEvery, removeFile
+	removeWait, removeRetryEvery = 100*time.Millisecond, 10*time.Millisecond
+	stuck := errors.New("sharing violation")
+	removeFile = func(path string) error {
+		if filepath.Base(path) == "messages.db" {
+			return stuck // held open by a read still in flight
+		}
+		return os.Remove(path)
+	}
+	t.Cleanup(func() { removeWait, removeRetryEvery, removeFile = prevWait, prevEvery, prevFile })
+
+	dir := t.TempDir()
+	p, err := For(dir, "918100466743@s.whatsapp.net")
+	if err != nil {
+		t.Fatalf("For: %v", err)
+	}
+	if err := os.WriteFile(p.Messages(), []byte("x"), 0o600); err != nil {
+		t.Fatalf("seed messages.db: %v", err)
+	}
+	for _, sub := range []string{"media", "backups"} {
+		if err := os.MkdirAll(filepath.Join(p.Dir, sub), 0o700); err != nil {
+			t.Fatalf("seed %s: %v", sub, err)
+		}
+		if err := os.WriteFile(filepath.Join(p.Dir, sub, "f"), []byte("x"), 0o600); err != nil {
+			t.Fatalf("seed %s/f: %v", sub, err)
+		}
+	}
+
+	removed, err := Wipe(p)
+	if !errors.Is(err, stuck) || !strings.Contains(err.Error(), "wipe messages.db") {
+		t.Fatalf("Wipe error = %v, want one naming messages.db", err)
+	}
+	if strings.Join(removed, ",") != "media,backups" {
+		t.Fatalf("removed = %v, want media and backups despite the stuck database", removed)
+	}
+	for _, gone := range []string{p.Media(), p.Backups()} {
+		if _, err := os.Lstat(gone); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s survives a wipe that hit a stuck messages.db (stat err = %v)", filepath.Base(gone), err)
+		}
 	}
 }

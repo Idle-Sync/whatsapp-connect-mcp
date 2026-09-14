@@ -24,9 +24,10 @@ import (
 const loginWait = 20 * time.Second
 
 // wipeWait bounds how long logout waits for the account wipe once the
-// logout itself has landed. The wipe retries a busy file for a few seconds
-// (accounts.Wipe), so this comfortably covers it.
-const wipeWait = 30 * time.Second
+// logout itself has landed. The wipe's own ceiling is accounts.Wipe's
+// removeWait (10s, one deadline for all its paths) plus the session-store
+// purge's busy timeout (10s) and the store re-attach; this leaves room.
+const wipeWait = 90 * time.Second
 
 // runLogout implements the "logout" subcommand: sign this device out on
 // WhatsApp's servers, so the phone stops listing it under Linked devices,

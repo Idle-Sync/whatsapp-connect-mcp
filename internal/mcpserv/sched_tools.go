@@ -138,6 +138,11 @@ func renderScheduleResult(res gate.Result) string {
 }
 
 func (d *schedDeps) listScheduled(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+	// Previews name contacts and quote message text: content, so locked
+	// with the rest.
+	if err := refuseWhileLocked(d.st); err != nil {
+		return nil, nil, err
+	}
 	entries := d.sched.List()
 	if len(entries) == 0 {
 		return textResult("no scheduled sends"), nil, nil
@@ -154,6 +159,9 @@ type cancelScheduledInput struct {
 }
 
 func (d *schedDeps) cancelScheduled(_ context.Context, _ *mcp.CallToolRequest, in cancelScheduledInput) (*mcp.CallToolResult, any, error) {
+	if err := refuseWhileLocked(d.st); err != nil {
+		return nil, nil, err
+	}
 	removed, err := d.sched.Remove(in.ID)
 	if err != nil {
 		return nil, nil, err

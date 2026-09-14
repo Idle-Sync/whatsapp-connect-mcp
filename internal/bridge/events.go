@@ -15,6 +15,10 @@ import (
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/store"
 )
 
+// keepAliveMissesToLock is how many consecutive unanswered keepalives make
+// the link unconfirmed. whatsmeow pings every 20-30 seconds.
+const keepAliveMissesToLock = 2
+
 // handleEvent is the whatsmeow event handler registered by Open: a thin
 // dispatcher that decodes each event it recognizes and hands the result to
 // the ingest store. Event types it doesn't recognize are ignored. Ingest
@@ -80,14 +84,26 @@ func (b *Bridge) handleEvent(raw any) {
 		b.setState(stConnecting)
 		_, _ = fmt.Fprintln(b.diag, "whatsapp: connection lost — reconnecting automatically")
 	case *events.KeepAliveTimeout:
-		// One unanswered ping, on a socket whatsmeow still holds open and
-		// authenticated — it keeps delivering on it, and only forces a
-		// reconnect after three minutes of silence, which then arrives as
-		// a fresh Connected. Not a lost link, so not a state change: the
-		// reads a missed ping would otherwise lock for a whole ping
-		// interval stay open, and nothing that matters to the lock — a
-		// logout — can be missed, since it is learned on the reconnect.
-		_, _ = fmt.Fprintf(b.diag, "whatsapp: server did not answer a keepalive (%d in a row) — whatsmeow reconnects if this persists\n", evt.ErrorCount)
+		// One unanswered ping is a blip: whatsmeow keeps the socket and
+		// keeps delivering on it. Two in a row (some 50 seconds of silence)
+		// is a link nothing has confirmed, so reads lock. This is the only
+		// signal for a socket that died quietly — a laptop back from sleep,
+		// a NAT that dropped the flow: whatsmeow forces its own reconnect
+		// after three minutes of misses and dispatches no Disconnected for
+		// it, so waiting for that would leave the store open the whole way.
+		if evt.ErrorCount >= keepAliveMissesToLock {
+			b.noteDisconnect("keepalive_timeout")
+			b.setState(stConnecting)
+			_, _ = fmt.Fprintf(b.diag, "whatsapp: server has not answered %d keepalives — reads locked until it does or the connection is remade\n", evt.ErrorCount)
+		}
+	case *events.KeepAliveRestored:
+		// A ping answered again on the same authenticated socket — no
+		// Connected will follow, so this is the way back. Only the
+		// keepalive path is undone: a state reached by any other route (a
+		// real disconnect, a logout) has its own way back.
+		if connState(b.state.Load()) == stConnecting && b.LastDisconnect() == "keepalive_timeout" {
+			b.setState(stConnected)
+		}
 	case *events.PairSuccess:
 		// The account is known from this instant — whatsmeow has stored the
 		// identity and will now reconnect, and the link-time history sync

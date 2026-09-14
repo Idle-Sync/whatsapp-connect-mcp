@@ -181,8 +181,11 @@ func TestWaErrDistinguishesUnpairedFromDisconnected(t *testing.T) {
 // a category error printed as a failure.
 func TestConnectAlreadyConnectedIsSuccess(t *testing.T) {
 	b, _ := newTestBridge(t)
-	if err := b.connectErr(whatsmeow.ErrAlreadyConnected); err != nil {
-		t.Fatalf("ErrAlreadyConnected mapped to %v, want nil", err)
+	// This test client never authenticates, so already-connected is the
+	// pairing socket: not a failure, but a "try again" the connect loop
+	// must keep retrying — a nil here would end that loop for good.
+	if err := b.connectErr(whatsmeow.ErrAlreadyConnected); !errors.Is(err, errPairingSocketOpen) {
+		t.Fatalf("ErrAlreadyConnected without a login mapped to %v, want errPairingSocketOpen", err)
 	}
 	if err := b.connectErr(whatsmeow.ErrNotLoggedIn); err == nil {
 		t.Fatal("a real connect error must still surface")

@@ -475,11 +475,12 @@ next run, by renaming files rather than rewriting them.
 
 Everything stored is locked until WhatsApp confirms, on a live connection,
 that this device is still linked to the account — and locks again the
-moment that connection drops. While locked, every read tool, the
-dashboard's chat and search views, backups, and the contact lookups behind
-a send answer *not connected to WhatsApp* rather than an empty list, so an
-agent does not conclude there are no messages. The `doctor` tool and the
-integrity check still work.
+moment that connection drops, or after two unanswered keepalives. While
+locked, every read tool, the dashboard's views, its backup button, sends
+and scheduled sends answer *not connected to WhatsApp* rather than an
+empty list, so an agent does not conclude there are no messages. The
+`doctor` tool and the integrity check still work, and so does the
+`backup` command — it runs on your own machine at your own request.
 
 This is what stops a machine that was off, asleep or offline from serving
 a history WhatsApp has since revoked: it cannot show anything until it has
@@ -493,10 +494,11 @@ machine is offline.
 Logging this device out — from the phone (WhatsApp > Linked devices > Log
 out), from the dashboard's Unlink button, or with the `logout` command —
 deletes the account's `messages.db`, `media/` and `backups/` from this
-machine and empties what whatsmeow leaves behind in `session.db`. A logout
-from the phone is noticed immediately if the server is connected, and on
-its next successful connect if it was not (WhatsApp refuses the login and
-says why). Settings (`account.json`) and pending scheduled sends are kept.
+machine, discards pending drafts and scheduled sends, and empties what
+whatsmeow leaves behind in `session.db`. A logout from the phone is
+noticed immediately if the server is connected, and on its next successful
+connect if it was not (WhatsApp refuses the login and says why). Settings
+(`account.json`) are kept.
 
 Re-pairing the same number therefore starts with an empty history. The
 phone sends recent chats back at link time (`--full-history` widens that),
@@ -505,11 +507,14 @@ the phone no longer holds cannot be recovered by asking. A
 `poll_new_messages` cursor from before the wipe is refused as stale — omit
 it to watch from now.
 
-Pairing a *different* number into a running server stops the server with
-a failing exit status: its trust list, readable chats, media directory and
-scheduled sends were the previous account's. A background service
-(`service install`) starts it again on the new account by itself on macOS
-and Linux; otherwise run `serve` again.
+Pairing into a running server — a first pairing of a server that started
+unpaired, or a different number — stops the server with a failing exit
+status, so that it comes back bound to that account's own directory from
+the start (media, backups, settings and schedules included; a server
+started unpaired would otherwise keep some of those in the pending
+directory). A background service (`service install`) starts it again by
+itself on macOS and Linux; otherwise run `serve` again. Re-pairing the same
+number after a logout needs no restart.
 
 `remove` and `reset` are unchanged: local-only, on your say-so.
 

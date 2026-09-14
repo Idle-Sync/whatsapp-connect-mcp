@@ -792,17 +792,25 @@ func (d *toolDeps) pollNewMessages(ctx context.Context, req *mcp.CallToolRequest
 		if err != nil {
 			return nil, nil, err
 		}
-		next, err := d.encodeCursor(watermark)
+		gen, err := d.st.Generation()
 		if err != nil {
 			return nil, nil, err
 		}
-		return textResult("watching from now — pass next_cursor back to receive what arrives after this point\nnext_cursor: " + next), nil, nil
+		return textResult("watching from now — pass next_cursor back to receive what arrives after this point\nnext_cursor: " + encodeCursor(gen, watermark)), nil, nil
 	default:
 		var err error
 		cursor, err = d.decodeCursor(in.Cursor)
 		if err != nil {
 			return nil, nil, err
 		}
+	}
+
+	// The generation every cursor rendered below is stamped with. Read
+	// once, here: a store replaced mid-poll must not have its generation
+	// stamped onto a position that belonged to the old one.
+	gen, err := d.st.Generation()
+	if err != nil {
+		return nil, nil, err
 	}
 
 	pollEvery := d.pollEvery
@@ -822,19 +830,15 @@ func (d *toolDeps) pollNewMessages(ctx context.Context, req *mcp.CallToolRequest
 			for i, m := range rows {
 				rendered[i] = renderMessageRow(m)
 			}
-			encoded, err := d.encodeCursor(next)
-			if err != nil {
-				return nil, nil, err
-			}
-			return textResult(Banner(strings.Join(rendered, "\n")) + "\nnext_cursor: " + encoded), nil, nil
+			return textResult(Banner(strings.Join(rendered, "\n")) + "\nnext_cursor: " + encodeCursor(gen, next)), nil, nil
 		}
 
 		if !time.Now().Add(pollEvery).Before(deadline) {
-			return d.noNewMessages(cursor)
+			return noNewMessages(gen, cursor)
 		}
 		select {
 		case <-ctx.Done():
-			return d.noNewMessages(cursor)
+			return noNewMessages(gen, cursor)
 		case <-time.After(pollEvery):
 		}
 
@@ -895,47 +899,47 @@ var errStaleCursor = errors.New("stale cursor — this server's stored history w
 // id, joined by a colon. The generation is what lets decodeCursor tell a
 // cursor from a since-replaced database apart from a live one; the row id
 // alone cannot, since row ids can shrink (LID folding deletes rows) and a
-// fresh store's ids eventually overtake any old cursor. A store with no
-// generation (a test double) renders the bare row id.
-func (d *toolDeps) encodeCursor(rowID int64) (string, error) {
-	gen, err := d.st.Generation()
-	if err != nil {
-		return "", err
-	}
-	if gen == "" {
-		return strconv.FormatInt(rowID, 10), nil
-	}
-	return gen + ":" + strconv.FormatInt(rowID, 10), nil
+// fresh store's ids eventually overtake any old cursor.
+func encodeCursor(gen string, rowID int64) string {
+	return gen + ":" + strconv.FormatInt(rowID, 10)
 }
 
-// decodeCursor parses what encodeCursor rendered. A bare row id (the form
-// cursors took before generations existed) is accepted as-is, so an agent
-// mid-poll across an upgrade keeps its position; a stamped cursor must
-// carry this store's generation.
+// errUnstampedCursor answers a cursor with no generation — the form cursors
+// took before this version. Such a cursor cannot be checked against the
+// store, which is the one thing a cursor must be, so it is refused once
+// and the agent starts from now; accepting it would keep the silent
+// "no new messages" failure reachable for exactly the agents that were
+// polling across the upgrade.
+var errUnstampedCursor = errors.New("cursor format changed — omit cursor to start from now (this server now stamps cursors with its store's identity)")
+
+// decodeCursor parses what encodeCursor rendered: the cursor must carry
+// this store's generation, and then names a row id.
 func (d *toolDeps) decodeCursor(cursor string) (int64, error) {
-	rowPart := cursor
-	if i := strings.IndexByte(cursor, ':'); i >= 0 {
-		gen, err := d.st.Generation()
-		if err != nil {
-			return 0, err
+	i := strings.IndexByte(cursor, ':')
+	if i < 0 {
+		if _, err := strconv.ParseInt(cursor, 10, 64); err == nil {
+			return 0, errUnstampedCursor
 		}
-		if cursor[:i] != gen {
-			return 0, errStaleCursor
-		}
-		rowPart = cursor[i+1:]
+		return 0, errInvalidCursor
 	}
-	rowID, err := strconv.ParseInt(rowPart, 10, 64)
+	gen, err := d.st.Generation()
+	if err != nil {
+		return 0, err
+	}
+	if cursor[:i] != gen {
+		return 0, errStaleCursor
+	}
+	rowID, err := strconv.ParseInt(cursor[i+1:], 10, 64)
 	if err != nil || rowID < 0 {
-		return 0, errors.New("invalid cursor — pass the next_cursor value from a previous poll_new_messages call, or omit it to start from now")
+		return 0, errInvalidCursor
 	}
 	return rowID, nil
 }
 
-// noNewMessages is the empty poll result, echoing the cursor back stamped.
-func (d *toolDeps) noNewMessages(cursor int64) (*mcp.CallToolResult, any, error) {
-	encoded, err := d.encodeCursor(cursor)
-	if err != nil {
-		return nil, nil, err
-	}
-	return textResult("no new messages\nnext_cursor: " + encoded), nil, nil
+var errInvalidCursor = errors.New("invalid cursor — pass the next_cursor value from a previous poll_new_messages call, or omit it to start from now")
+
+// noNewMessages is the empty poll result, echoing the cursor back stamped
+// with the generation it was checked against.
+func noNewMessages(gen string, cursor int64) (*mcp.CallToolResult, any, error) {
+	return textResult("no new messages\nnext_cursor: " + encodeCursor(gen, cursor)), nil, nil
 }

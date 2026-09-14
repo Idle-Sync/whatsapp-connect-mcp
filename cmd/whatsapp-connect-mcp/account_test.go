@@ -84,21 +84,22 @@ func TestWipeAccountWithoutAccountIsNoop(t *testing.T) {
 	}
 }
 
-// A run that started paired stops when a pairing names another number; a
-// run that started unpaired, or a re-pairing of the same number (with or
-// without a device suffix), carries on.
-func TestDifferentAccount(t *testing.T) {
+// A run stops for a restart on any pairing but a re-pairing of the number
+// it started as — a first pairing of an unpaired run included, since its
+// media, backups, settings and schedules are bound to the pending
+// directory. A device suffix does not make a number different.
+func TestAccountChanged(t *testing.T) {
 	for _, tc := range []struct {
 		start, own string
 		want       bool
 	}{
-		{"", "918100466743@s.whatsapp.net", false},
+		{"", "918100466743@s.whatsapp.net", true},
 		{"918100466743@s.whatsapp.net", "918100466743@s.whatsapp.net", false},
 		{"918100466743:12@s.whatsapp.net", "918100466743@s.whatsapp.net", false},
 		{"918100466743@s.whatsapp.net", "919999999999@s.whatsapp.net", true},
 	} {
-		if got := differentAccount(tc.start, tc.own); got != tc.want {
-			t.Errorf("differentAccount(%q, %q) = %v, want %v", tc.start, tc.own, got, tc.want)
+		if got, msg := accountChanged(tc.start, tc.own); got != tc.want || (got && msg == "") {
+			t.Errorf("accountChanged(%q, %q) = %v, %q; want %v with a message when true", tc.start, tc.own, got, msg, tc.want)
 		}
 	}
 }

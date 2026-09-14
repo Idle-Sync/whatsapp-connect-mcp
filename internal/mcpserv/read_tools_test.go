@@ -144,9 +144,14 @@ func (f *fakeStore) LatestRowID() (int64, error) {
 	return f.latestRowIDRet, f.latestRowIDErr
 }
 
-// generation is what Generation answers; empty (the default) renders bare
-// row-id cursors, which is what the older poll tests assert on.
-func (f *fakeStore) Generation() (string, error) { return f.generation, nil }
+// generation is what Generation answers; empty means "g1", the stamp the
+// poll tests assert on.
+func (f *fakeStore) Generation() (string, error) {
+	if f.generation == "" {
+		return "g1", nil
+	}
+	return f.generation, nil
+}
 
 func (f *fakeStore) MessagesAfterRowID(chatJID string, afterRowID int64, includeOwn bool, _ int) ([]store.MessageRow, int64, error) {
 	f.afterRowIDCalls++
@@ -1055,7 +1060,7 @@ func TestPollNewMessagesBootstrapReturnsWatermarkOnly(t *testing.T) {
 	}
 
 	text := resultText(t, result)
-	if !strings.Contains(text, "next_cursor: 41") {
+	if !strings.Contains(text, "next_cursor: g1:41") {
 		t.Fatalf("bootstrap result = %q, want the current watermark as next_cursor", text)
 	}
 	if st.afterRowIDCalls != 0 {
@@ -1076,7 +1081,7 @@ func TestPollNewMessagesReturnsRowsAfterCursor(t *testing.T) {
 	}
 	d := &toolDeps{st: st, live: &fakeLive{}}
 
-	result, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "41"})
+	result, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "g1:41"})
 	if err != nil {
 		t.Fatalf("pollNewMessages() error = %v", err)
 	}
@@ -1089,7 +1094,7 @@ func TestPollNewMessagesReturnsRowsAfterCursor(t *testing.T) {
 	if closeIdx == -1 || !strings.Contains(text[:closeIdx], "hello") {
 		t.Fatalf("result = %q, want the message row inside the banner", text)
 	}
-	nextIdx := strings.Index(text, "next_cursor: 57")
+	nextIdx := strings.Index(text, "next_cursor: g1:57")
 	if nextIdx == -1 || nextIdx < closeIdx {
 		t.Fatalf("result = %q, want next_cursor 57 outside (after) the banner", text)
 	}
@@ -1114,14 +1119,14 @@ func TestPollNewMessagesLongPollReleasesOnArrival(t *testing.T) {
 	}
 	d := &toolDeps{st: st, live: &fakeLive{}, pollEvery: 10 * time.Millisecond}
 
-	result, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "41", TimeoutSeconds: 5})
+	result, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "g1:41", TimeoutSeconds: 5})
 	if err != nil {
 		t.Fatalf("pollNewMessages() error = %v", err)
 	}
 	if st.afterRowIDCalls < 3 {
 		t.Fatalf("store queried %d times, want at least 3 (two empty checks, then the arrival)", st.afterRowIDCalls)
 	}
-	if !strings.Contains(resultText(t, result), "next_cursor: 88") {
+	if !strings.Contains(resultText(t, result), "next_cursor: g1:88") {
 		t.Fatalf("result = %q, want the advanced cursor", resultText(t, result))
 	}
 }
@@ -1131,7 +1136,7 @@ func TestPollNewMessagesLongPollTimesOutEmpty(t *testing.T) {
 	d := &toolDeps{st: st, live: &fakeLive{}, pollEvery: 10 * time.Millisecond}
 
 	start := time.Now()
-	result, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "41", TimeoutSeconds: 1})
+	result, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "g1:41", TimeoutSeconds: 1})
 	if err != nil {
 		t.Fatalf("pollNewMessages() error = %v", err)
 	}
@@ -1139,7 +1144,7 @@ func TestPollNewMessagesLongPollTimesOutEmpty(t *testing.T) {
 		t.Fatalf("long poll returned after %v, want ~1s", elapsed)
 	}
 	text := resultText(t, result)
-	if !strings.Contains(text, "no new messages") || !strings.Contains(text, "next_cursor: 41") {
+	if !strings.Contains(text, "no new messages") || !strings.Contains(text, "next_cursor: g1:41") {
 		t.Fatalf("timeout result = %q, want a no-new-messages notice with the unchanged cursor", text)
 	}
 }
@@ -1149,7 +1154,7 @@ func TestPollNewMessagesPassesFiltersThrough(t *testing.T) {
 	d := &toolDeps{st: st, live: &fakeLive{}}
 
 	_, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{
-		Cursor: "41", ChatJID: "team@g.us", IncludeOwn: true,
+		Cursor: "g1:41", ChatJID: "team@g.us", IncludeOwn: true,
 	})
 	if err != nil {
 		t.Fatalf("pollNewMessages() error = %v", err)
@@ -1245,14 +1250,14 @@ func TestPollNewMessagesTailMode(t *testing.T) {
 		t.Fatalf("MessagesAfterRowID cursor = %d, want the tail watermark 30", st.afterRowIDArg)
 	}
 	text := resultText(t, result)
-	if !strings.Contains(text, "recent") || !strings.Contains(text, "next_cursor: 33") {
+	if !strings.Contains(text, "recent") || !strings.Contains(text, "next_cursor: g1:33") {
 		t.Fatalf("tail result = %q, want the rows and the advanced cursor", text)
 	}
 }
 
 func TestPollNewMessagesTailConflictsWithCursor(t *testing.T) {
 	d := &toolDeps{st: &fakeStore{}, live: &fakeLive{}}
-	_, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Tail: 5, Cursor: "41"})
+	_, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Tail: 5, Cursor: "g1:41"})
 	if err == nil {
 		t.Fatal("tail combined with cursor should be rejected")
 	}
@@ -1301,13 +1306,18 @@ func TestPollNewMessagesCursorsCarryTheStoreGeneration(t *testing.T) {
 		t.Fatal("a stale cursor must be refused before any message query")
 	}
 
-	for _, live := range []string{"g1:41", "41"} {
-		result, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: live})
-		if err != nil {
-			t.Fatalf("live cursor %q: %v", live, err)
-		}
-		if text := resultText(t, result); !strings.Contains(text, "next_cursor: g1:41") {
-			t.Fatalf("live cursor %q result = %q, want the stamped cursor echoed back", live, text)
-		}
+	result, _, err = d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "g1:41"})
+	if err != nil {
+		t.Fatalf("live cursor: %v", err)
+	}
+	if text := resultText(t, result); !strings.Contains(text, "next_cursor: g1:41") {
+		t.Fatalf("live cursor result = %q, want the stamped cursor echoed back", text)
+	}
+
+	// A bare row id — the pre-generation form — cannot be checked against
+	// the store, so it is refused once rather than replayed blind.
+	_, _, err = d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "41"})
+	if err == nil || !strings.Contains(err.Error(), "cursor format changed") {
+		t.Fatalf("unstamped cursor: err = %v, want the format-changed error", err)
 	}
 }

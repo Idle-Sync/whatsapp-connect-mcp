@@ -296,3 +296,33 @@ func TestStoreDelivererConsultsContentValidator(t *testing.T) {
 		t.Fatalf("Validate = %v, want the content validator's error", err)
 	}
 }
+
+// Clear empties the set and the file behind it, and wakes the runner.
+func TestClearEmptiesStoreAndFile(t *testing.T) {
+	dir := t.TempDir()
+	s, _, err := Load(dir, time.Now())
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if _, err := s.Add(gate.Delivery{Kind: "text", To: "111@s.whatsapp.net", Text: "later", FireAt: time.Now().Unix() + 600}, "preview"); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if err := s.Clear(); err != nil {
+		t.Fatalf("Clear: %v", err)
+	}
+	if got := s.List(); len(got) != 0 {
+		t.Fatalf("List after Clear = %v, want none", got)
+	}
+	select {
+	case <-s.Changed():
+	default:
+		t.Fatal("Clear did not signal the runner")
+	}
+	again, _, err := Load(dir, time.Now())
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if got := again.List(); len(got) != 0 {
+		t.Fatalf("schedules survive on disk after Clear: %v", got)
+	}
+}

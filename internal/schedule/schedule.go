@@ -152,6 +152,24 @@ func (s *Store) Remove(id string) (removed bool, err error) {
 	return removed, err
 }
 
+// Clear drops every pending schedule and persists the empty set. It runs
+// at a logout: the sends belong to an account that is no longer linked,
+// and their previews name its contacts and quote its message text.
+func (s *Store) Clear() error {
+	s.mu.Lock()
+	had := len(s.entries) > 0
+	s.entries = nil
+	var err error
+	if had {
+		err = s.persistLocked()
+	}
+	s.mu.Unlock()
+	if had {
+		s.notify()
+	}
+	return err
+}
+
 // Changed signals (coalesced) whenever the schedule set changes; the
 // runner selects on it to recompute its next wake time.
 func (s *Store) Changed() <-chan struct{} {

@@ -449,6 +449,10 @@ func (h *Handler) handleSchedules(w http.ResponseWriter, _ *http.Request) {
 		h.writeJSON(w, http.StatusOK, []any{})
 		return
 	}
+	if err := h.locked(); err != nil {
+		h.storeError(w, err, "")
+		return
+	}
 	entries := h.deps.Sched.List()
 	rows := make([]map[string]any, len(entries))
 	for i, e := range entries {
@@ -485,6 +489,10 @@ func (h *Handler) handleScheduleCancel(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleDrafts(w http.ResponseWriter, _ *http.Request) {
 	if h.deps.Gate == nil {
 		h.writeJSON(w, http.StatusOK, []any{})
+		return
+	}
+	if err := h.locked(); err != nil {
+		h.storeError(w, err, "")
 		return
 	}
 	drafts := h.deps.Gate.Drafts()

@@ -936,7 +936,7 @@ async function loadScope() {
   const ul = document.getElementById("scope-list");
   skeleton(ul, 2, "2.4rem");
   let data;
-  try { data = await api("/api/scope"); } catch (e) { empty(ul, "Couldn't load the readable-chat list."); return; }
+  try { data = await api("/api/scope"); } catch (e) { empty(ul, e.body && e.body.locked ? errorMessage(e) : "Couldn't load the readable-chat list."); return; }
 
   const chats = data.chats || [];
   const banner = scopeBanner(data.mode, chats.length);

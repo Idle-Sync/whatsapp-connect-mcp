@@ -205,11 +205,13 @@ func Current(dataDir string) (string, error) {
 // logged out — from the phone or from here — so that a device WhatsApp no
 // longer trusts holds nothing of what it was trusted with.
 //
-// What stays is what the local human wrote rather than received: the
-// trust list and readable-chat allowlist (account.json), pending scheduled
-// sends, and the process-scoped trust grants. Re-pairing the same number
-// finds its settings as they were and its history empty; the phone fills
-// the recent part of it back in, and fetch_older_messages the rest.
+// What stays is the local human's own settings: the trust list and
+// readable-chat allowlist (account.json). Pending scheduled sends are the
+// server's to clear (serve does, at the same moment: they name contacts
+// and quote message text, and belong to an account that is no longer
+// linked). Re-pairing the same number finds its settings as they were and
+// its history empty; the phone fills the recent part of it back in, and
+// fetch_older_messages the rest.
 //
 // The caller must have released the message database first (Store.Attach
 // to another file): Windows will not delete a file a handle is open on,
@@ -218,25 +220,36 @@ func Current(dataDir string) (string, error) {
 // longer, so a failed deletion is retried for a few seconds before it is
 // reported. Anything missing is skipped, not failed — a logout that
 // arrives for an account that never stored anything is still a logout.
+//
+// Every path is attempted whatever happened to the ones before it: a
+// message database a read still holds open must not leave the media and
+// the backup snapshots — full copies of that same database — in place.
+// The error, if any, names every path that could not be deleted.
 func Wipe(p Paths) (removed []string, err error) {
+	deadline := time.Now().Add(removeWait)
+	var failures []error
 	messages := p.Messages()
 	for _, path := range []string{messages, messages + "-wal", messages + "-shm"} {
-		if err := removeRetrying(os.Remove, path); err == nil {
+		if err := removeRetrying(removeFile, path, deadline); err == nil {
 			removed = append(removed, filepath.Base(path))
 		} else if !errors.Is(err, os.ErrNotExist) {
-			return removed, fmt.Errorf("wipe %s: %w", filepath.Base(path), err)
+			failures = append(failures, fmt.Errorf("wipe %s: %w", filepath.Base(path), err))
 		}
 	}
 	for _, dir := range []string{p.Media(), p.Backups()} {
-		if _, err := os.Lstat(dir); err != nil {
+		// RemoveAll on a missing directory is nil, so absence is not a
+		// case to detect first — and a stat failing for any other reason
+		// is a directory that is there, and must be attempted.
+		if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if err := removeRetrying(os.RemoveAll, dir); err != nil {
-			return removed, fmt.Errorf("wipe %s: %w", filepath.Base(dir), err)
+		if err := removeRetrying(removeTree, dir, deadline); err != nil {
+			failures = append(failures, fmt.Errorf("wipe %s: %w", filepath.Base(dir), err))
+			continue
 		}
 		removed = append(removed, filepath.Base(dir))
 	}
-	return removed, nil
+	return removed, errors.Join(failures...)
 }
 
 // Retry window for a deletion that fails because the file is still open:
@@ -244,16 +257,24 @@ func Wipe(p Paths) (removed []string, err error) {
 // (database/sql closes a checked-out connection only when it is returned),
 // and on Windows an open file cannot be deleted. Reads are bounded — the
 // guard has already locked new ones out by the time a wipe runs — so a
-// short retry is enough; a backup's VACUUM is the slow case.
-const (
+// short window is enough; a backup's VACUUM is the slow case. One deadline
+// covers the whole wipe, so its worst case is removeWait, not a multiple
+// of it. A variable so tests can shorten it.
+var (
 	removeWait       = 10 * time.Second
 	removeRetryEvery = 200 * time.Millisecond
 )
 
+// The deleters Wipe uses; variables so a test can make one of them fail
+// without arranging an undeletable file.
+var (
+	removeFile = os.Remove
+	removeTree = os.RemoveAll
+)
+
 // removeRetrying calls remove on path until it succeeds, reports the path
-// as already gone, or removeWait runs out — returning the last error then.
-func removeRetrying(remove func(string) error, path string) error {
-	deadline := time.Now().Add(removeWait)
+// as already gone, or deadline passes — returning the last error then.
+func removeRetrying(remove func(string) error, path string, deadline time.Time) error {
 	for {
 		err := remove(path)
 		if err == nil || errors.Is(err, os.ErrNotExist) || !time.Now().Before(deadline) {

@@ -144,30 +144,22 @@ func runServe(args []string) int {
 	// machine was off. A logout, from the phone or from here, then deletes
 	// the account's stored data outright.
 	st.Guard(br.Ready)
-	br.OnLoggedOut(func(own string) {
-		if err := wipeAccount(dataDir, own, st, os.Stderr); err != nil {
-			fmt.Fprintf(os.Stderr, "serve: %v\n", err)
-		}
-	})
-	// The wipe parks the store on the pending directory; whichever way the
-	// next pairing arrives — the dashboard, `setup` in another process,
-	// stdio's pairing wait — this points it back at the account's own file
-	// before the first write for it. The one pairing it cannot follow is a
-	// different number's: the trust list, readable chats, media directory
-	// and scheduled sends were all bound to the account this run started
-	// with, and serving a new number on them would mix two accounts. That
-	// case stops the process instead, with a failing status so a service
-	// manager starts it again on the new account.
-	br.OnPaired(func(own string) {
-		if differentAccount(ownJID, own) {
-			fmt.Fprintln(os.Stderr, "serve: paired as a different number than this server started with — stopping so a restart loads that account's own settings, media and schedules (a background service restarts by itself; otherwise run serve again)")
+	// The wipe parks the store on the pending directory; a re-pairing of
+	// the same number — the only pairing this run can follow — points it
+	// back at the account's own file before the first write for it. Any
+	// other pairing stops the process with a failing status, so a service
+	// manager starts it again bound to that account from the top: the
+	// trust list, readable chats, media directory, backups and scheduled
+	// sends are all bound to the account directory chosen at startup, and
+	// for a run that started unpaired that is the pending one.
+	br.OnPaired(func(own string) error {
+		if changed, msg := accountChanged(ownJID, own); changed {
+			fmt.Fprintln(os.Stderr, "serve: "+msg)
 			restartNeeded.Store(true)
 			endRun()
-			return
+			return errors.New("restart required")
 		}
-		if err := attachAccount(dataDir, own, st, os.Stderr); err != nil {
-			fmt.Fprintf(os.Stderr, "serve: %v\n", err)
-		}
+		return attachAccount(dataDir, own, st, os.Stderr)
 	})
 	tidyStore(st, br, os.Stderr)
 
@@ -218,6 +210,20 @@ func runServe(args []string) int {
 		schedule.NewStoreDeliverer(schedStore, br.Validate, time.Now),
 		trusted, cfg.RateBurst, cfg.RatePerSeconds, time.Now,
 	)
+
+	// A logout, from the phone or from here, deletes the account's stored
+	// data outright — and with it every pending draft and scheduled send,
+	// whose previews name its contacts and quote its text.
+	br.OnLoggedOut(func(own string) {
+		g.ClearDrafts()
+		schedGate.ClearDrafts()
+		if err := schedStore.Clear(); err != nil {
+			fmt.Fprintf(os.Stderr, "serve: clear scheduled sends after the logout: %v\n", err)
+		}
+		if err := wipeAccount(dataDir, own, st, os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "serve: %v\n", err)
+		}
+	})
 	runner := schedule.NewRunner(schedStore, func(ctx context.Context, d gate.Delivery) error {
 		_, err := g.DeliverScheduled(ctx, d)
 		return err
@@ -285,11 +291,18 @@ func runServe(args []string) int {
 	return exitCode(runStdio(ctx, server, os.Stderr))
 }
 
-// differentAccount reports whether a pairing as own is for a number other
-// than the one this run started paired as. A run that started unpaired has
-// no previous number, so its first pairing is never "different".
-func differentAccount(startJID, own string) bool {
-	return startJID != "" && accounts.ID(own) != accounts.ID(startJID)
+// accountChanged reports whether a pairing as own is one this run cannot
+// serve — any number but the one it started paired as, a first pairing of
+// a run that started unpaired included — and, if so, what to tell the
+// operator. Re-pairing the same number is not a change.
+func accountChanged(startJID, own string) (bool, string) {
+	if accounts.ID(own) == accounts.ID(startJID) {
+		return false, ""
+	}
+	if startJID == "" {
+		return true, "paired — stopping so a restart serves this account from its own directory from the start (a background service restarts by itself; otherwise run serve again)"
+	}
+	return true, "paired as a different number than this server started with — stopping so a restart loads that account's own settings, media and schedules (a background service restarts by itself; otherwise run serve again)"
 }
 
 // connectWhenPaired waits for a pairing if none exists (announcing the

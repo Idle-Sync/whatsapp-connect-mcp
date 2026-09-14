@@ -5,8 +5,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/bridge"
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/gate"
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/schedule"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/store"
 )
 
@@ -132,5 +135,25 @@ func TestScopeListSaysLockedNotUnknown(t *testing.T) {
 	w := lockedGet(t, "/api/scope", h, cookie)
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("GET /api/scope with a locked store = %d, want 503; body %s", w.Code, w.Body.String())
+	}
+}
+
+// Draft and schedule previews name contacts and quote text; while locked
+// they are refused like every other content read.
+func TestSchedulesAndDraftsLockedWithTheStore(t *testing.T) {
+	sched, _, err := schedule.Load(t.TempDir(), time.Now())
+	if err != nil {
+		t.Fatalf("schedule.Load: %v", err)
+	}
+	h, cookie := newTestHandlerWith(t, func(d *Deps) {
+		d.Store = &lockedStore{}
+		d.Bridge = &fakeBridge{status: bridge.Status{State: "offline"}}
+		d.Sched = sched
+		d.Gate = gate.New(&nullDeliverer{}, func(string) bool { return false }, 3, 5, time.Now)
+	})
+	for _, path := range []string{"/api/schedules", "/api/drafts"} {
+		if w := lockedGet(t, path, h, cookie); w.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s with a locked store = %d, want 503; body %s", path, w.Code, w.Body.String())
+		}
 	}
 }
