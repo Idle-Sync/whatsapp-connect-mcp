@@ -50,13 +50,10 @@ func prepareAccount(dataDir, ownJID string, out io.Writer) (accounts.Paths, erro
 	return acct, nil
 }
 
-// attachAccount re-points everything that is account-scoped once pairing
-// has just told us which account this is.
-//
-// This is the one moment the store's file can change under a running
-// process, and it is safe precisely because of when it happens: before
-// pairing there is no WhatsApp connection, so nothing has been written to
-// the pending store that could be stranded by the swap.
+// attachAccount points the store at the account ownJID's own messages.db
+// once a pairing has said which account this is — setup's use, after the
+// wizard; serve does the same inside its paired hook, alongside the rest
+// of what it rebinds.
 func attachAccount(dataDir, ownJID string, st attachable, out io.Writer) error {
 	if ownJID == "" {
 		return nil

@@ -152,6 +152,23 @@ func (s *Store) Remove(id string) (removed bool, err error) {
 	return removed, err
 }
 
+// Rebind moves the store to dir's schedule file: the account directory a
+// running server serves from has changed (a pairing named the account).
+// What is in memory stays — at a first pairing it is empty, and at a
+// re-pairing after a logout it was cleared with the logout — and is
+// persisted to the new place on the next change.
+func (s *Store) Rebind(dir string) {
+	s.mu.Lock()
+	s.path = filepath.Join(dir, fileName)
+	s.mu.Unlock()
+}
+
+// ErrNotReady is what a delivery returns when the server cannot send right
+// now for a reason that will pass — no confirmed WhatsApp connection. The
+// runner keeps the entry and tries again shortly, the way it does for a
+// rate limit, rather than dropping a send the human confirmed.
+var ErrNotReady = errors.New("not connected to WhatsApp — the send will be retried")
+
 // Clear drops every pending schedule and persists the empty set. It runs
 // at a logout: the sends belong to an account that is no longer linked,
 // and their previews name its contacts and quote its message text.

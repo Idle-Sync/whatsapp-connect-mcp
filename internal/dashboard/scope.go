@@ -202,14 +202,19 @@ func (h *Handler) resolveOrOffer(w http.ResponseWriter, input string) (string, b
 // when no account directory was wired, which config.LoadFor and SaveFor
 // read as "keep everything in one config.json" — the pre-accounts
 // behaviour an unpaired install and the tests rely on.
-func (h *Handler) accountDir() string { return h.deps.AccountDir }
+func (h *Handler) accountDir() string {
+	if h.deps.AccountDir == nil {
+		return ""
+	}
+	return h.deps.AccountDir()
+}
 
 // accountFiles is where this account's media and backups are written.
 // Unlike accountDir it falls back to the data directory, because a path is
 // needed either way and the flat layout is where those files used to live.
 func (h *Handler) accountFiles() string {
-	if h.deps.AccountDir != "" {
-		return h.deps.AccountDir
+	if dir := h.accountDir(); dir != "" {
+		return dir
 	}
 	return h.deps.DataDir
 }

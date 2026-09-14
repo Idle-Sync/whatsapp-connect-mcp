@@ -56,6 +56,9 @@ type Store interface {
 	// Generation identifies the database file behind the store; it changes
 	// only when the file is replaced (a logout wipe, then a re-pairing).
 	Generation() (string, error)
+	// Readable is the store's lock, as the reads see it: ErrLocked while
+	// no confirmed WhatsApp connection backs the store.
+	Readable() error
 	MessagesAfterRowID(chatJID string, afterRowID int64, includeOwn bool, limit int) ([]store.MessageRow, int64, error)
 	TailRowID(chatJID string, includeOwn bool, n int) (int64, error)
 	Calls(peerJID string, beforeTS, afterTS int64, limit int) ([]store.CallRow, error)
@@ -88,14 +91,16 @@ const serverName = "whatsapp-connect-mcp"
 // g, the sole path any of them has to an outbound WhatsApp send.
 //
 // mediaDir is where downloaded media is written: the paired account's own
-// directory, so one account's attachments never land among another's.
+// directory, so one account's attachments never land among another's. It
+// is answered at each download, since the account a running server is
+// bound to changes when a pairing names it.
 //
 // scope confines every read to the chats the local human has allowed; nil,
 // or a scope with an empty list, reads everything. It wraps st here rather
 // than at each call site so a tool added later cannot forget it. Nothing
 // in this package can widen its own scope: the allowlist lives in
 // config.json, which no MCP tool writes.
-func New(st Store, scope Scope, live Live, g *gate.Gate, sched *Scheduler, mediaDir string, doc DoctorEnv) *mcp.Server {
+func New(st Store, scope Scope, live Live, g *gate.Gate, sched *Scheduler, mediaDir func() string, doc DoctorEnv) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:    serverName,
 		Version: version.Version,

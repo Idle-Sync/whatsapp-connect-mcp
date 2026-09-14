@@ -38,10 +38,6 @@ import (
 // requests to finish once a shutdown signal arrives.
 const httpShutdownTimeout = 5 * time.Second
 
-// restartGrace is how long serve keeps running after a pairing it cannot
-// serve, so the pairing handshake concludes and the dashboard can say so.
-const restartGrace = 3 * time.Second
-
 // runServe implements the "serve" subcommand: it opens the config, message
 // store, and WhatsApp bridge, wires the send gate and MCP server, then runs
 // the server over stdio (default) or streamable HTTP (--http addr) until
@@ -56,19 +52,6 @@ func runServe(args []string) int {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	// endRun is how the process asks itself to stop from inside a bridge
-	// hook — see the paired hook below — and restartNeeded turns that stop
-	// into a failing exit status, which is what a background service
-	// restarts on.
-	ctx, endRun := context.WithCancel(ctx)
-	defer endRun()
-	var restartNeeded atomic.Bool
-	exitCode := func(code int) int {
-		if restartNeeded.Load() {
-			return 1
-		}
-		return code
-	}
 
 	dataDir, err := config.Dir()
 	if err != nil {
@@ -103,6 +86,11 @@ func runServe(args []string) int {
 		fmt.Fprintf(os.Stderr, "serve: %v\n", err)
 		return 1
 	}
+	// Everything bound to the account reads its directory through this,
+	// at the moment of use, so a pairing that names the account — the
+	// first one, or another number after a logout — takes effect in the
+	// running process: see the paired hook below.
+	account := accounts.NewBinding(acct)
 
 	cfg, err := config.LoadFor(dataDir, acct.Dir)
 	if err != nil {
@@ -148,28 +136,6 @@ func runServe(args []string) int {
 	// machine was off. A logout, from the phone or from here, then deletes
 	// the account's stored data outright.
 	st.Guard(br.Ready)
-	// The wipe parks the store on the pending directory; a re-pairing of
-	// the same number — the only pairing this run can follow — points it
-	// back at the account's own file before the first write for it. Any
-	// other pairing stops the process with a failing status, so a service
-	// manager starts it again bound to that account from the top: the
-	// trust list, readable chats, media directory, backups and scheduled
-	// sends are all bound to the account directory chosen at startup, and
-	// for a run that started unpaired that is the pending one.
-	br.OnPaired(func(own string) error {
-		if changed, msg := accountChanged(ownJID, own); changed {
-			fmt.Fprintln(os.Stderr, "serve: "+msg)
-			restartNeeded.Store(true)
-			// Not at once: this hook runs from inside the pairing itself,
-			// and the dashboard's pairing runs on the context being ended.
-			// A moment's grace lets the handshake conclude and the page
-			// report "paired" rather than a failure for a pairing WhatsApp
-			// has in fact completed.
-			time.AfterFunc(restartGrace, endRun)
-			return errors.New("restart required")
-		}
-		return attachAccount(dataDir, own, st, os.Stderr)
-	})
 	tidyStore(st, br, os.Stderr)
 
 	home, err := os.UserHomeDir()
@@ -190,12 +156,12 @@ func runServe(args []string) int {
 	// wiped here before the gate exists so nothing granted for a previous
 	// process carries into this one. Both stay CLI-only: no MCP tool
 	// writes either file.
-	sess := sessiontrust.Open(acct.Dir)
+	sess := sessiontrust.OpenAt(account.Dir)
 	if err := sess.ClearAtStartup(); err != nil {
 		fmt.Fprintf(os.Stderr, "serve: %v\n", err)
 		return 1
 	}
-	trustReader := config.NewTrustReader(dataDir, acct.Dir)
+	trustReader := config.NewTrustReaderAt(dataDir, account.Dir)
 	trusted := func(jid string) bool { return trustReader.Trusted(jid) || sess.Trusted(jid) }
 
 	g := gate.New(br, trusted, cfg.RateBurst, cfg.RatePerSeconds, time.Now)
@@ -220,6 +186,24 @@ func runServe(args []string) int {
 		trusted, cfg.RateBurst, cfg.RatePerSeconds, time.Now,
 	)
 
+	// A pairing names the account — the first one for a run that started
+	// unpaired, the same number again after a logout, or another number —
+	// and everything account-bound follows it here, in the running
+	// process: the binding every reader consults, the schedule store's
+	// file, and the message store's file. No restart: the link-time
+	// history WhatsApp sends once, right after pairing, lands in the right
+	// place. An error keeps ingest paused and reads locked (bridge.Ready)
+	// until the hook succeeds at a later connect.
+	br.OnPaired(func(own string) error {
+		p, err := prepareAccount(dataDir, own, os.Stderr)
+		if err != nil {
+			return err
+		}
+		account.Set(p)
+		schedStore.Rebind(p.Dir)
+		return st.Attach(p.Messages())
+	})
+
 	// A logout, from the phone or from here, deletes the account's stored
 	// data outright — and with it every pending draft and scheduled send,
 	// whose previews name its contacts and quote its text, and whatever
@@ -240,6 +224,12 @@ func runServe(args []string) int {
 		}
 	})
 	runner := schedule.NewRunner(schedStore, func(ctx context.Context, d gate.Delivery) error {
+		// A due send while nothing confirms the link — a reconnect in
+		// progress, a logout under way — waits rather than failing and
+		// being dropped; the runner retries shortly.
+		if !br.Ready() {
+			return schedule.ErrNotReady
+		}
 		_, err := g.DeliverScheduled(ctx, d)
 		return err
 	}, os.Stderr)
@@ -251,7 +241,7 @@ func runServe(args []string) int {
 		LastEventAt: br.LastEventAt, OpenedAt: br.OpenedAt,
 		IngestErrors: br.IngestErrors, LastDisconnect: br.LastDisconnect,
 	}
-	server := mcpserv.New(st, config.NewScopeReader(dataDir, acct.Dir), br, g, &mcpserv.Scheduler{Gate: schedGate, Store: schedStore}, acct.Dir, doc)
+	server := mcpserv.New(st, config.NewScopeReaderAt(dataDir, account.Dir), br, g, &mcpserv.Scheduler{Gate: schedGate, Store: schedStore}, account.Dir, doc)
 
 	if *httpAddr != "" {
 		token, created, err := httpauth.LoadOrCreateToken(dataDir)
@@ -280,11 +270,11 @@ func runServe(args []string) int {
 
 		dashH := dashboard.New(dashboard.Deps{
 			Ctx: ctx, Store: st, Bridge: br, Gate: g, Sched: schedStore,
-			DataDir: dataDir, AccountDir: acct.Dir, Token: token, Version: version.String(),
+			DataDir: dataDir, AccountDir: account.Dir, Token: token, Version: version.String(),
 			Home: home, BinaryPath: binaryPath, HTTPURL: clientURL(*httpAddr),
 			Doctor: func(dctx context.Context) []doctor.Finding {
 				return doctor.Run(dctx, doctor.Env{
-					DataDir: dataDir, AccountDir: acct.Dir, BinaryPath: binaryPath, Home: home, Store: st,
+					DataDir: dataDir, AccountDir: account.Dir(), BinaryPath: binaryPath, Home: home, Store: st,
 					NeedsPairing: br.NeedsPairing, LoggedIn: br.LoggedIn,
 					LastEventAt: br.LastEventAt, OpenedAt: br.OpenedAt,
 					IngestErrors: br.IngestErrors, LastDisconnect: br.LastDisconnect,
@@ -292,33 +282,19 @@ func runServe(args []string) int {
 			},
 		})
 		dash.Store(dashH)
-		return exitCode(runHTTP(ctx, server, dashH, *httpAddr, token, os.Stderr))
+		return runHTTP(ctx, server, dashH, *httpAddr, token, os.Stderr)
 	}
 
 	// stdio keeps the blocking behavior: one client, no dashboard, no
 	// reason to accept traffic before the session is usable.
 	if err := connectWhenPaired(ctx, br, os.Stderr); err != nil {
 		if errors.Is(err, context.Canceled) {
-			return exitCode(0) // shutdown signal while waiting — a clean stop
+			return 0 // shutdown signal while waiting — a clean stop
 		}
 		fmt.Fprintf(os.Stderr, "serve: %v\n", err)
 		return 1
 	}
-	return exitCode(runStdio(ctx, server, os.Stderr))
-}
-
-// accountChanged reports whether a pairing as own is one this run cannot
-// serve — any number but the one it started paired as, a first pairing of
-// a run that started unpaired included — and, if so, what to tell the
-// operator. Re-pairing the same number is not a change.
-func accountChanged(startJID, own string) (bool, string) {
-	if accounts.ID(own) == accounts.ID(startJID) {
-		return false, ""
-	}
-	if startJID == "" {
-		return true, "paired — stopping so a restart serves this account from its own directory from the start (a background service restarts by itself; otherwise run serve again)"
-	}
-	return true, "paired as a different number than this server started with — stopping so a restart loads that account's own settings, media and schedules (a background service restarts by itself; otherwise run serve again)"
+	return runStdio(ctx, server, os.Stderr)
 }
 
 // connectWhenPaired waits for a pairing if none exists (announcing the

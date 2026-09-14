@@ -46,6 +46,7 @@ type fakeStore struct {
 }
 
 func (f *fakeStore) Counts() (store.Counts, error) { return f.counts, nil }
+func (f *fakeStore) Readable() error               { return nil }
 
 func (f *fakeStore) Chats(_ string, _ bool, limit int) ([]store.ChatRow, error) {
 	f.gotLimit = limit

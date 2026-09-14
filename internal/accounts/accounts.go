@@ -225,11 +225,10 @@ func Current(dataDir string) (string, error) {
 // the backup snapshots — full copies of that same database — in place.
 // The error, if any, names every path that could not be deleted.
 func Wipe(p Paths) (removed []string, err error) {
-	deadline := time.Now().Add(removeWait)
 	var failures []error
 	messages := p.Messages()
 	for _, path := range []string{messages, messages + "-wal", messages + "-shm"} {
-		if err := removeRetrying(removeFile, path, deadline); err == nil {
+		if err := removeRetrying(removeFile, path); err == nil {
 			removed = append(removed, filepath.Base(path))
 		} else if !errors.Is(err, os.ErrNotExist) {
 			failures = append(failures, fmt.Errorf("wipe %s: %w", filepath.Base(path), err))
@@ -242,7 +241,7 @@ func Wipe(p Paths) (removed []string, err error) {
 		if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if err := removeRetrying(removeTree, dir, deadline); err != nil {
+		if err := removeRetrying(removeTree, dir); err != nil {
 			failures = append(failures, fmt.Errorf("wipe %s: %w", filepath.Base(dir), err))
 			continue
 		}
@@ -252,7 +251,7 @@ func Wipe(p Paths) (removed []string, err error) {
 	// process-scoped trust grants (who may be sent to unconfirmed): both
 	// are this account's, and both would act on a re-pairing otherwise.
 	for _, path := range []string{p.Schedules(), p.SessionTrust()} {
-		if err := removeRetrying(removeFile, path, deadline); err == nil {
+		if err := removeRetrying(removeFile, path); err == nil {
 			removed = append(removed, filepath.Base(path))
 		} else if !errors.Is(err, os.ErrNotExist) {
 			failures = append(failures, fmt.Errorf("wipe %s: %w", filepath.Base(path), err))
@@ -266,11 +265,12 @@ func Wipe(p Paths) (removed []string, err error) {
 // (database/sql closes a checked-out connection only when it is returned),
 // and on Windows an open file cannot be deleted. Reads are bounded — the
 // guard has already locked new ones out by the time a wipe runs — so a
-// short window is enough; a backup's VACUUM is the slow case. One deadline
-// covers the whole wipe, so its worst case is removeWait, not a multiple
-// of it. A variable so tests can shorten it.
+// short window is enough; a backup's VACUUM is the slow case. Each path
+// gets its own window, so one stuck file cannot use up the others' — the
+// wipe's worst case is removeWait per path, seven paths. Variables so
+// tests can shorten them.
 var (
-	removeWait       = 10 * time.Second
+	removeWait       = 3 * time.Second
 	removeRetryEvery = 200 * time.Millisecond
 )
 
@@ -282,8 +282,9 @@ var (
 )
 
 // removeRetrying calls remove on path until it succeeds, reports the path
-// as already gone, or deadline passes — returning the last error then.
-func removeRetrying(remove func(string) error, path string, deadline time.Time) error {
+// as already gone, or removeWait passes — returning the last error then.
+func removeRetrying(remove func(string) error, path string) error {
+	deadline := time.Now().Add(removeWait)
 	for {
 		err := remove(path)
 		if err == nil || errors.Is(err, os.ErrNotExist) || !time.Now().Before(deadline) {

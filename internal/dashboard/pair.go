@@ -62,6 +62,14 @@ func (h *Handler) runPairing() {
 		h.pair.code = code
 		h.pair.mu.Unlock()
 	})
+	// A pairing WhatsApp completed but this server could not take up —
+	// its store could not be attached — is reported as the failure it is,
+	// not as success with every read locked behind it.
+	if err == nil {
+		if pairErr := h.deps.Bridge.Status().PairError; pairErr != "" {
+			err = errors.New(pairErr)
+		}
+	}
 
 	h.pair.mu.Lock()
 	h.pair.active = false

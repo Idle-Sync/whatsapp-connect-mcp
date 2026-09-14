@@ -18,6 +18,7 @@ import (
 type lockedStore struct{ fakeStore }
 
 func (l *lockedStore) Counts() (store.Counts, error) { return store.Counts{}, store.ErrLocked }
+func (l *lockedStore) Readable() error               { return store.ErrLocked }
 func (l *lockedStore) Chats(string, bool, int) ([]store.ChatRow, error) {
 	return nil, store.ErrLocked
 }

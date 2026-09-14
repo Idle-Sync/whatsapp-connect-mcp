@@ -36,7 +36,8 @@ func NewRunner(store *Store, deliver func(ctx context.Context, d gate.Delivery) 
 }
 
 // Run fires entries as they come due until ctx is cancelled. A
-// rate-limited delivery is retried until a token frees up (the entry
+// rate-limited delivery, or one refused because the server is not
+// connected (ErrNotReady), is retried until it goes through (the entry
 // stays); any other failure drops the entry — a send that failed once
 // must not silently retry into a duplicate delivery later.
 func (r *Runner) Run(ctx context.Context) {
@@ -58,7 +59,7 @@ func (r *Runner) Run(ctx context.Context) {
 
 		err := r.deliver(ctx, entry.Delivery)
 		switch {
-		case errors.Is(err, gate.ErrRateLimited):
+		case errors.Is(err, gate.ErrRateLimited), errors.Is(err, ErrNotReady):
 			if !r.sleep(ctx, r.retryEvery) {
 				return
 			}

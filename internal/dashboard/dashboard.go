@@ -47,6 +47,9 @@ type Store interface {
 	// take a person's name or number rather than a raw JID.
 	SearchContacts(query string, limit int) ([]store.ContactRow, error)
 	BackupTo(path string) error
+	// Readable is the store's lock as the reads see it: ErrLocked while no
+	// confirmed WhatsApp connection backs the store.
+	Readable() error
 }
 
 // Bridge is the connection surface the dashboard needs from
@@ -71,11 +74,12 @@ type Deps struct {
 	Gate    *gate.Gate
 	Sched   *schedule.Store
 	DataDir string
-	// AccountDir is the paired account's own directory: where its trust
-	// list, readable-chat allowlist, downloaded media and backups live.
-	// Empty falls back to DataDir, which is what an unpaired install and
-	// the dashboard's own tests want.
-	AccountDir string
+	// AccountDir answers the paired account's own directory as of now:
+	// where its trust list, readable-chat allowlist, downloaded media and
+	// backups live. It is a func because a running server's account
+	// changes when a pairing names it. Nil, or an empty answer, falls back
+	// to DataDir, which is what the dashboard's own tests want.
+	AccountDir func() string
 	Token      string
 	Version    string
 	// Home is the user's home directory, the root the MCP-client config
@@ -256,14 +260,8 @@ func (h *Handler) storeError(w http.ResponseWriter, err error, category string) 
 // locked reports store.ErrLocked when the store is locked, nil otherwise.
 // For views whose content does not come from the store — draft and
 // schedule previews, cached avatars — which name contacts and quote text
-// all the same. The probe is a primary-key lookup, the cheapest read there
-// is; it is asked on every poll of those views.
-func (h *Handler) locked() error {
-	if _, _, err := h.deps.Store.Chat(""); errors.Is(err, store.ErrLocked) {
-		return err
-	}
-	return nil
-}
+// all the same.
+func (h *Handler) locked() error { return h.deps.Store.Readable() }
 
 // ForgetAccount drops everything the dashboard holds in memory about the
 // paired account — cached contact photos — for the logout hook to call.

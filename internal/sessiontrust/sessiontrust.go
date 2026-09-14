@@ -27,20 +27,30 @@ const fileName = "session-trust"
 
 // List reads session grants for a running serve process.
 type List struct {
-	path string
+	dir func() string
 }
 
 // Open returns a List over dataDir's grant file. It touches nothing on
 // disk.
 func Open(dataDir string) *List {
-	return &List{path: filepath.Join(dataDir, fileName)}
+	return OpenAt(func() string { return dataDir })
 }
+
+// OpenAt is Open over a directory answered at each use — the account
+// directory a running server is bound to, which changes when a pairing
+// names the account.
+func OpenAt(dir func() string) *List {
+	return &List{dir: dir}
+}
+
+// path is the grant file as of now.
+func (l *List) path() string { return filepath.Join(l.dir(), fileName) }
 
 // ClearAtStartup removes every grant. serve calls it before wiring the
 // gate so grants never outlive the process they were made for. A missing
 // file is success, not an error.
 func (l *List) ClearAtStartup() error {
-	err := os.Remove(l.path)
+	err := os.Remove(l.path())
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("clear session trust: %w", err)
 	}
@@ -55,7 +65,7 @@ func (l *List) Trusted(jid string) bool {
 	if jid == "" {
 		return false
 	}
-	jids, err := readGrants(l.path)
+	jids, err := readGrants(l.path())
 	if err != nil {
 		return false
 	}

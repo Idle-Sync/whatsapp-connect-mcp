@@ -183,8 +183,11 @@ async function refreshStatus() {
     // (or gone — a logout wipes it) the page must not keep showing it.
     if (justLocked) {
       currentChat = null;
+      search.q = "";
       empty(document.getElementById("messages-list"), "locked — stored messages can't be shown until WhatsApp confirms this device is still linked");
       loadChats();
+      loadDrafts();
+      loadSchedules();
     }
     row(t, ["last event", s.last_event ? ago(s.last_event) + " ago" : "none yet"]);
     row(t, ["reconnects", String(s.reconnects)]);

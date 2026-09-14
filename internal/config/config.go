@@ -309,9 +309,10 @@ func normalizeScope(c Config) string {
 // chats it was allowed a moment ago.
 type ScopeReader struct {
 	dir        string
-	accountDir string
+	accountDir func() string
 
 	mu       sync.Mutex
+	lastDir  string // the account directory lastGood was read from
 	lastGood Config
 }
 
@@ -319,10 +320,16 @@ type ScopeReader struct {
 // account settings in accountDir. An empty accountDir reads everything
 // from config.json.
 func NewScopeReader(dir, accountDir string) *ScopeReader {
+	return NewScopeReaderAt(dir, func() string { return accountDir })
+}
+
+// NewScopeReaderAt is NewScopeReader over an account directory answered
+// at each use — a running server's, which changes when a pairing names
+// the account. A last-good list never outlives the directory it came
+// from.
+func NewScopeReaderAt(dir string, accountDir func() string) *ScopeReader {
 	r := &ScopeReader{dir: dir, accountDir: accountDir}
-	if c, err := LoadFor(dir, accountDir); err == nil {
-		r.lastGood = c
-	}
+	r.current()
 	return r
 }
 
@@ -345,7 +352,11 @@ func (r *ScopeReader) List() []string {
 func (r *ScopeReader) current() Config {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if c, err := LoadFor(r.dir, r.accountDir); err == nil {
+	acct := r.accountDir()
+	if acct != r.lastDir {
+		r.lastGood, r.lastDir = Config{}, acct
+	}
+	if c, err := LoadFor(r.dir, acct); err == nil {
 		r.lastGood = c
 	}
 	return r.lastGood
@@ -361,9 +372,10 @@ func (r *ScopeReader) current() Config {
 // MCP tool writes config.json.
 type TrustReader struct {
 	dir        string
-	accountDir string
+	accountDir func() string
 
 	mu       sync.Mutex
+	lastDir  string // the account directory lastGood was read from
 	lastGood []string
 }
 
@@ -371,10 +383,17 @@ type TrustReader struct {
 // account settings in accountDir. An empty accountDir reads everything
 // from config.json.
 func NewTrustReader(dir, accountDir string) *TrustReader {
+	return NewTrustReaderAt(dir, func() string { return accountDir })
+}
+
+// NewTrustReaderAt is NewTrustReader over an account directory answered
+// at each use — a running server's, which changes when a pairing names
+// the account. A last-good list never outlives the directory it came
+// from: the previous account's trusted contacts must not authorise sends
+// from the next.
+func NewTrustReaderAt(dir string, accountDir func() string) *TrustReader {
 	r := &TrustReader{dir: dir, accountDir: accountDir}
-	if c, err := LoadFor(dir, accountDir); err == nil {
-		r.lastGood = c.TrustedJIDs
-	}
+	r.Trusted("")
 	return r
 }
 
@@ -385,7 +404,11 @@ func (r *TrustReader) Trusted(jid string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	if c, err := LoadFor(r.dir, r.accountDir); err == nil {
+	acct := r.accountDir()
+	if acct != r.lastDir {
+		r.lastGood, r.lastDir = nil, acct
+	}
+	if c, err := LoadFor(r.dir, acct); err == nil {
 		r.lastGood = c.TrustedJIDs
 	}
 	for _, t := range r.lastGood {

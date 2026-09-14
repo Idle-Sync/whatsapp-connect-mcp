@@ -82,6 +82,12 @@ func (s *Store) Guard(ready func() bool) {
 	s.mu.Unlock()
 }
 
+// Readable reports ErrLocked while the guard's condition does not hold,
+// nil otherwise — the same answer every read gives, for callers that hold
+// content the store does not (draft and schedule previews, cached
+// avatars) and must refuse it on the same terms.
+func (s *Store) Readable() error { return s.readable() }
+
 // readable is the check every read runs first.
 func (s *Store) readable() error {
 	s.mu.RLock()

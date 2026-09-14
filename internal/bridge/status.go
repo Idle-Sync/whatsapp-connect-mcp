@@ -48,6 +48,10 @@ type Status struct {
 	IngestErrors   uint64
 	Reconnects     uint64
 	LastDisconnect string // category, "" if never disconnected
+	// PairError is why the current pairing cannot be served by this run
+	// (its store could not be attached), "" when it can. Set by the paired
+	// hook's answer; see Bridge.OnPaired.
+	PairError string
 }
 
 // Status reports the current connection-health snapshot.
@@ -55,6 +59,9 @@ func (b *Bridge) Status() Status {
 	b.disconnectMu.Lock()
 	last := b.lastDisconnect
 	b.disconnectMu.Unlock()
+	b.clientMu.RLock()
+	pairErr := b.pairErr
+	b.clientMu.RUnlock()
 	return Status{
 		State:          connState(b.state.Load()).String(),
 		Since:          time.Unix(b.stateSince.Load(), 0),
@@ -62,6 +69,7 @@ func (b *Bridge) Status() Status {
 		IngestErrors:   b.ingestErrors.Load(),
 		Reconnects:     b.reconnects.Load(),
 		LastDisconnect: last,
+		PairError:      pairErr,
 	}
 }
 

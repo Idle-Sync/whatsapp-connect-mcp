@@ -507,14 +507,11 @@ the phone no longer holds cannot be recovered by asking. A
 `poll_new_messages` cursor from before the wipe is refused as stale — omit
 it to watch from now.
 
-Pairing into a running server — a first pairing of a server that started
-unpaired, or a different number — stops the server with a failing exit
-status, so that it comes back bound to that account's own directory from
-the start (media, backups, settings and schedules included; a server
-started unpaired would otherwise keep some of those in the pending
-directory). A background service (`service install`) starts it again by
-itself on macOS and Linux; otherwise run `serve` again. Re-pairing the same
-number after a logout needs no restart.
+A pairing into a running server — the first one, the same number again
+after a logout, or a different number — takes effect in that process: its
+messages, media, backups, settings and scheduled sends all switch to that
+account's own directory the moment the pairing lands, before the phone
+sends its history. No restart is needed.
 
 `remove` and `reset` are unchanged: local-only, on your say-so.
 

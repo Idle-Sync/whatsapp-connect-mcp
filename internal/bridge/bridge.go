@@ -146,6 +146,10 @@ type Bridge struct {
 	// the remembered account changes to a new one. See OnPaired.
 	onLoggedOut func(ownJID string)
 	onPaired    func(ownJID string) error
+	// pairErr is the paired hook's last refusal, "" once it accepts;
+	// reported through Status so the dashboard can show a pairing this
+	// run could not take up. Guarded by clientMu.
+	pairErr string
 
 	// recovering counts the pairing-recovery goroutines a logout has
 	// started, so a test can cancel openCtx and wait for them to stop
@@ -344,15 +348,25 @@ func (b *Bridge) remember(own string) {
 	b.pairedJID = own
 	hook := b.onPaired
 	b.clientMu.Unlock()
-	if changed && hook != nil {
+	// A hook that refused last time is asked again on every later
+	// connect: its failure may have been passing (a file still held open,
+	// a disk momentarily full), and a bridge that never asked again would
+	// drop messages for as long as it ran.
+	if hook != nil && (changed || b.unservable.Load()) {
 		err := hook(own)
 		b.unservable.Store(err != nil)
+		b.clientMu.Lock()
+		b.pairErr = ""
+		if err != nil {
+			b.pairErr = err.Error()
+		}
+		b.clientMu.Unlock()
 		if err != nil {
 			// Set, not merely left alone: a run that started unpaired was
 			// never paused, and the pairing it cannot serve is about to
 			// send its history.
 			b.ingestPaused.Store(true)
-			_, _ = fmt.Fprintf(b.diag, "whatsapp: paired, but this account cannot be served by this run (%v) — nothing is stored until the server is restarted\n", err)
+			_, _ = fmt.Fprintf(b.diag, "whatsapp: paired, but this account cannot be served yet (%v) — nothing is stored or shown until that is fixed; retried at the next connect\n", err)
 		}
 	}
 	if b.unservable.Load() {
@@ -441,10 +455,12 @@ func (b *Bridge) loggedOut() error {
 	b.noteDisconnect("logged_out")
 	b.setState(stUnpaired)
 	if own == "" {
-		// Nothing was paired as far as this bridge knows: there is no
-		// account to wipe and no device row of ours to purge. Touching the
-		// session store here would only ever hurt — a pairing made since,
-		// by another route, lives there.
+		// Nothing was paired as far as this bridge knows — a QR pairing
+		// WhatsApp refused, say: there is no account to wipe and no device
+		// row of ours to purge, and touching the session store would only
+		// ever hurt. The client is still rebuilt, so the bridge can pair
+		// again without a restart.
+		b.reinitAfterLogout()
 		return nil
 	}
 	purgeErr := b.purgeSessionLeftovers()
@@ -545,10 +561,31 @@ func (b *Bridge) recoverPairing() {
 		}
 		return
 	}
-	if err := b.Connect(b.openCtx); err != nil {
-		_, _ = fmt.Fprintf(b.diag, "whatsapp: reconnect after re-pairing failed: %v\n", err)
+	// Retried, with a doubling delay: the first attempt routinely lands on
+	// the still-unauthenticated pairing socket (errPairingSocketOpen), and
+	// whatsmeow's own post-pairing reconnect is a single try that nothing
+	// else backs up. This is the only connect driver after a logout.
+	delay := reconnectRetryMin
+	for {
+		err := b.Connect(b.openCtx)
+		if err == nil {
+			return
+		}
+		_, _ = fmt.Fprintf(b.diag, "whatsapp: reconnect after re-pairing failed: %v — retrying in %s\n", err, delay)
+		select {
+		case <-b.openCtx.Done():
+			return
+		case <-time.After(delay):
+		}
+		delay = min(2*delay, reconnectRetryMax)
 	}
 }
+
+// Backoff for recoverPairing's connect attempts.
+const (
+	reconnectRetryMin = 5 * time.Second
+	reconnectRetryMax = time.Minute
+)
 
 // Close disconnects the client, if connected, and closes the underlying
 // session database.
@@ -778,7 +815,7 @@ func (b *Bridge) Logout(ctx context.Context) error {
 		// else is taken as "unlinked": the direction in which a wrong
 		// guess costs data on this machine, never data left behind.
 		if errors.Is(err, whatsmeow.ErrNotLoggedIn) || errors.Is(err, whatsmeow.ErrClientIsNil) ||
-			strings.Contains(err.Error(), "sending logout request") {
+			strings.Contains(err.Error(), "sending logout request") || strings.Contains(err.Error(), "Messenger") {
 			return b.waErr("log out", err)
 		}
 		_, _ = fmt.Fprintln(b.diag, "whatsapp: unlinked on WhatsApp's servers, but the local session delete failed — finishing the logout locally")

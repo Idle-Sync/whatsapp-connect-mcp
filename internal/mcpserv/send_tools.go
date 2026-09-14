@@ -416,14 +416,8 @@ func resolveMessageAuthor(st Store, chatJID, id string) (string, error) {
 // builds a delivery: with the store locked (no confirmed WhatsApp
 // connection) the recipient lookup behind the confirmation preview cannot
 // answer, and a draft that names a bare number is exactly the kind of
-// half-answer the lock exists to prevent. Any read serves as the probe;
-// the cheapest content-bearing one is used.
-func refuseWhileLocked(st Store) error {
-	if _, err := st.LatestRowID(); errors.Is(err, store.ErrLocked) {
-		return err
-	}
-	return nil
-}
+// half-answer the lock exists to prevent.
+func refuseWhileLocked(st Store) error { return st.Readable() }
 
 // resolveContactName returns the gate's name-resolution closure. The
 // primary lookup is Store.Chat(jid): every send target (a 1:1 recipient or

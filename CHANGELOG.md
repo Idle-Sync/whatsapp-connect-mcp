@@ -30,18 +30,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   store (privacy tokens naming each contact, the LID map) are emptied.
   Pending drafts and scheduled sends, session trust grants and the
   dashboard's cached contact photos are discarded with it; settings — the
-  trust list and readable-chat allowlist — are kept for the next pairing. Re-pairing the same number
-  therefore starts with an empty history; the phone sends the recent part
+  trust list and readable-chat allowlist — are kept for the next pairing.
+  Re-pairing the same number therefore starts with an empty history; the
+  phone sends the recent part
   back at link time and `fetch_older_messages` asks it for the rest.
   `poll_new_messages` cursors now carry the store's identity, so a cursor
   issued before the wipe is refused as stale afterwards (omit it to start
   from now) rather than answering "no new messages" against a store that
   numbers rows from one again; a cursor from before this version is
-  refused once for the same reason, since it carries no identity to check. Pairing into a running server — a first pairing, or a different
-  number — stops it with a failing status so that it comes back bound to
-  that account's directory from the start; a background service restarts
-  it by itself (run `serve` again by hand otherwise). Re-pairing the same
-  number needs no restart.
+  refused once for the same reason, since it carries no identity to check.
+  A pairing into a running server — the first one, or another number
+  after a logout — now switches everything account-bound (media, backups,
+  trust list, readable chats, scheduled sends, not only the message
+  store) to that account's directory in the running process; before, a
+  server that started unpaired kept some of those in the pending
+  directory until a restart, where no logout would ever wipe them.
 
 - **Keepalives: one miss is a blip, two are a lock.** whatsmeow keeps
   delivering on a socket that missed one ping, but a socket that died

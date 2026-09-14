@@ -80,6 +80,14 @@ func (b *Bridge) handleEvent(raw any) {
 		b.noteDisconnect("stream_replaced")
 		b.setState(stOffline)
 	case *events.Disconnected:
+		// whatsmeow dispatches this from its own goroutine alongside the
+		// reconnect; a late one can land after the new socket's Connected.
+		// A client that is connected and logged in again by now has
+		// nothing to report: acting would lock reads on a healthy link with
+		// nothing left to unlock them.
+		if cl := b.wa(); cl.IsConnected() && cl.IsLoggedIn() {
+			break
+		}
 		b.noteDisconnect("disconnected")
 		b.setState(stConnecting)
 		b.keepAliveLocked.Store(false) // this lock is the socket's, not the keepalives'
@@ -94,8 +102,8 @@ func (b *Bridge) handleEvent(raw any) {
 		// it, so waiting for that would leave the store open the whole way.
 		if evt.ErrorCount >= keepAliveMissesToLock && connState(b.state.Load()) == stConnected {
 			b.noteDisconnect("keepalive_timeout")
+			b.keepAliveLocked.Store(true) // before the state, so no gap wears the flag wrongly
 			b.setState(stConnecting)
-			b.keepAliveLocked.Store(true)
 			_, _ = fmt.Fprintf(b.diag, "whatsapp: server has not answered %d keepalives — reads locked until it does or the connection is remade\n", evt.ErrorCount)
 		}
 	case *events.KeepAliveRestored:

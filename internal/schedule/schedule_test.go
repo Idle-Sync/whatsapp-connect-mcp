@@ -326,3 +326,39 @@ func TestClearEmptiesStoreAndFile(t *testing.T) {
 		t.Fatalf("schedules survive on disk after Clear: %v", got)
 	}
 }
+
+// A delivery refused with ErrNotReady (no confirmed connection) keeps its
+// entry and is retried, like a rate limit — never dropped as a failure.
+func TestRunnerRetriesNotReady(t *testing.T) {
+	dir := t.TempDir()
+	s := mustLoad(t, dir)
+	if _, err := s.Add(gate.Delivery{Kind: "text", To: "111@s.whatsapp.net", Text: "soon", FireAt: time.Now().Unix() - 1}, "preview"); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	rec := &recordingDeliver{errs: []error{ErrNotReady, ErrNotReady}}
+	r := NewRunner(s, rec.deliver, io.Discard)
+	r.retryEvery = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go r.Run(ctx)
+
+	waitFor(t, "delivery after not-ready retries", func() bool { return rec.count() == 3 })
+	waitFor(t, "entry removed after delivery", func() bool { return len(s.List()) == 0 })
+}
+
+// Rebind moves the file the store persists to; what is in memory carries
+// over and lands in the new place on the next change.
+func TestRebindMovesTheFile(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	s := mustLoad(t, first)
+	s.Rebind(second)
+	if _, err := s.Add(gate.Delivery{Kind: "text", To: "111@s.whatsapp.net", Text: "later", FireAt: time.Now().Unix() + 600}, "preview"); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if got := mustLoad(t, second).List(); len(got) != 1 {
+		t.Fatalf("schedules in the rebound directory = %d, want 1", len(got))
+	}
+	if got := mustLoad(t, first).List(); len(got) != 0 {
+		t.Fatalf("schedules still written to the old directory: %d", len(got))
+	}
+}

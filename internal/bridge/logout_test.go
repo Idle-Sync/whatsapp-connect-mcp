@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -375,5 +378,85 @@ func TestOnPairedFiresOnceForEachNewPairing(t *testing.T) {
 	b.handleEvent(&events.Connected{})
 	if len(paired) != 2 {
 		t.Fatalf("paired hook calls after a logout and re-pair = %v, want two", paired)
+	}
+}
+
+// TestPairedHookIsRetriedUntilItSucceeds: a hook that failed once (a file
+// still held open, a disk momentarily full) is asked again at the next
+// connect; while it keeps failing, Status names the failure and nothing
+// is stored or readable, and the first success lifts all of that.
+func TestPairedHookIsRetriedUntilItSucceeds(t *testing.T) {
+	b, fake := newTestBridge(t)
+	failures := 2
+	calls := 0
+	b.OnPaired(func(string) error {
+		calls++
+		if calls <= failures {
+			return errors.New("disk full")
+		}
+		return nil
+	})
+	msg := func(text string) *events.Message {
+		return messageEvent(dmSource(false), "Alice", &waE2E.Message{Conversation: proto.String(text)})
+	}
+
+	jid := types.JID{User: "15551234567", Server: types.DefaultUserServer}
+	b.wa().Store.ID = &jid
+	b.handleEvent(&events.PairSuccess{ID: jid}) // attempt 1: fails
+	b.handleEvent(&events.Connected{})          // attempt 2: fails
+	b.handleEvent(msg("dropped"))
+	if len(fake.messages) != 0 || b.Ready() {
+		t.Fatalf("stored %d / Ready %v while the hook keeps failing, want 0 / false", len(fake.messages), b.Ready())
+	}
+	if got := b.Status().PairError; got != "disk full" {
+		t.Fatalf("Status.PairError = %q, want the hook's failure", got)
+	}
+
+	b.handleEvent(&events.Connected{}) // attempt 3: succeeds
+	b.handleEvent(msg("kept"))
+	if calls != 3 {
+		t.Fatalf("hook called %d times, want 3 (retried at each connect until it succeeded)", calls)
+	}
+	if len(fake.messages) != 1 || !b.Ready() {
+		t.Fatalf("stored %d / Ready %v after the hook succeeded, want 1 / true", len(fake.messages), b.Ready())
+	}
+	if got := b.Status().PairError; got != "" {
+		t.Fatalf("Status.PairError = %q after success, want empty", got)
+	}
+}
+
+// TestLoggedOutWithoutAccountStillRebuildsTheClient: a logout on a bridge
+// that never remembered an account (a QR pairing WhatsApp refused) wipes
+// nothing — but still rebuilds the client, so a later pairing is picked
+// up without a restart.
+func TestLoggedOutWithoutAccountStillRebuildsTheClient(t *testing.T) {
+	b, _, settle := loggedOutBridge(t)
+	old, regs := b.wa(), b.handlerRegistrations
+	b.handleEvent(&events.LoggedOut{})
+	settle()
+	if b.wa() == old || b.handlerRegistrations != regs+1 {
+		t.Fatal("a logout with no remembered account left the old client in place")
+	}
+}
+
+// TestLogoutWordingPinnedToWhatsmeow: Logout tells a failed unlink request
+// ("nothing changed") from a failed local delete ("WhatsApp already
+// unlinked us") by the wording of whatsmeow's send-step error, which
+// whatsmeow does not export as a sentinel. This pins that wording to the
+// vendored copy, so a whatsmeow bump that rewords it fails here rather
+// than turning a failed unlink into a local wipe.
+func TestLogoutWordingPinnedToWhatsmeow(t *testing.T) {
+	out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", "go.mau.fi/whatsmeow").Output()
+	if err != nil {
+		t.Skipf("go list: %v", err)
+	}
+	src, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(out)), "client.go"))
+	if err != nil {
+		t.Fatalf("read whatsmeow client.go: %v", err)
+	}
+	for _, want := range []string{`"error sending logout request: %w"`, `"can't logout with Messenger credentials"`} {
+		if !strings.Contains(string(src), want) {
+			t.Fatalf("whatsmeow's Logout no longer contains %s — update Bridge.Logout's classifier", want)
+		}
 	}
 }
