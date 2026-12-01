@@ -37,6 +37,11 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      # Same as ci.yml: the golangci-lint release binary is built with
+      # -trimpath and finds the standard library only through GOROOT, which
+      # setup-go does not export. Without it revive silently skips its
+      # type-based rules (#34).
+      - run: echo "GOROOT=$(go env GOROOT)" >> "$GITHUB_ENV"
       - uses: golangci/golangci-lint-action@v8
         with:
           version: v2.12.2
