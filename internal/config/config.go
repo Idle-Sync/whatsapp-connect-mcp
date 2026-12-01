@@ -61,6 +61,15 @@ type Config struct {
 	// tokens first.
 	ChatScope     string   `json:"chat_scope"`
 	ReadableChats []string `json:"readable_chats"`
+	// FeedbackDisabled removes the agent_ex_feedback tool, which files
+	// an agent's report about this server as a GitHub issue after the
+	// user approves it. Off by default, read when serve starts.
+	FeedbackDisabled bool `json:"feedback_disabled,omitempty"`
+	// FeedbackGitHubToken is the GitHub token agent_ex_feedback posts
+	// with. Empty means the GitHub CLI's own login (`gh auth token`).
+	// Both belong to the person at this machine, not to a WhatsApp
+	// account, so they live in config.json.
+	FeedbackGitHubToken string `json:"feedback_github_token,omitempty"`
 }
 
 // The two values ChatScope takes. An unrecognised or empty value is
@@ -192,9 +201,11 @@ func SaveFor(dir, accountDir string, c Config) error {
 		return err
 	}
 	return writeFile(dir, fileName, Config{
-		RateBurst:      c.RateBurst,
-		RatePerSeconds: c.RatePerSeconds,
-		MediaRoots:     c.MediaRoots,
+		RateBurst:           c.RateBurst,
+		RatePerSeconds:      c.RatePerSeconds,
+		MediaRoots:          c.MediaRoots,
+		FeedbackDisabled:    c.FeedbackDisabled,
+		FeedbackGitHubToken: c.FeedbackGitHubToken,
 	})
 }
 

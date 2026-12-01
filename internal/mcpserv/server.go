@@ -6,6 +6,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/feedback"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/gate"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/store"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/version"
@@ -92,7 +93,10 @@ const serverName = "whatsapp-connect-mcp"
 // than at each call site so a tool added later cannot forget it. Nothing
 // in this package can widen its own scope: the allowlist lives in
 // config.json, which no MCP tool writes.
-func New(st Store, scope Scope, live Live, g *gate.Gate, sched *Scheduler, mediaDir string, doc DoctorEnv) *mcp.Server {
+//
+// fb files agent feedback on GitHub (agent_ex_feedback); nil leaves that
+// tool out, which is how the feedback_disabled setting takes effect.
+func New(st Store, scope Scope, live Live, g *gate.Gate, sched *Scheduler, mediaDir string, doc DoctorEnv, fb *feedback.Filer) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:    serverName,
 		Version: version.Version,
@@ -103,6 +107,9 @@ func New(st Store, scope Scope, live Live, g *gate.Gate, sched *Scheduler, media
 	registerSendTools(server, st, g)
 	if sched != nil {
 		registerScheduleTools(server, st, sched)
+	}
+	if fb != nil {
+		registerFeedbackTool(server, st, fb, doc)
 	}
 
 	return server
