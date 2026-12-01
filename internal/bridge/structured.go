@@ -287,6 +287,23 @@ var readableFieldNames = map[string]bool{
 	"hydratedTitleText": true, "name": true, "conversation": true,
 }
 
+// rangeInOrder calls f for each populated field of m in declaration order,
+// until f returns false. protoreflect's own Range visits fields in an
+// order that changes from one build to the next on purpose, so anything
+// whose result depends on field order must walk them this way.
+func rangeInOrder(m protoreflect.Message, f func(protoreflect.FieldDescriptor, protoreflect.Value) bool) {
+	fds := m.Descriptor().Fields()
+	for i := 0; i < fds.Len(); i++ {
+		fd := fds.Get(i)
+		if !m.Has(fd) {
+			continue
+		}
+		if !f(fd, m.Get(fd)) {
+			return
+		}
+	}
+}
+
 // readableText is the last resort for a message type with no decoder: it
 // walks the message and keeps every string field named like readable text,
 // so a type WhatsApp adds later still shows its words and is searchable
@@ -299,7 +316,7 @@ func readableText(msg protoreflect.Message) string {
 		if depth > 6 || l.full() {
 			return
 		}
-		m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		rangeInOrder(m, func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
 			if l.full() {
 				return false
 			}

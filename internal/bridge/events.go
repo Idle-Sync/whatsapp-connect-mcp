@@ -503,7 +503,7 @@ func pollCreation(msg *waE2E.Message) *waE2E.PollCreationMessage {
 // content, so it is only ever the hint of last resort.
 func otherKind(msg *waE2E.Message) string {
 	var first, fallback string
-	msg.ProtoReflect().Range(func(fd protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
+	rangeInOrder(msg.ProtoReflect(), func(fd protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
 		name := string(fd.Name())
 		trimmed := strings.TrimSuffix(name, "Message")
 		if trimmed == name || trimmed == "" {
