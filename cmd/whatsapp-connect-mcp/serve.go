@@ -206,7 +206,7 @@ func runServe(args []string) int {
 		go func() {
 			_ = retryConnect(ctx, func(ctx context.Context) error {
 				return connectWhenPaired(ctx, br, os.Stderr)
-			}, os.Stderr, connectRetryMin, connectRetryMax)
+			}, os.Stderr, connectRetryFirst, connectRetryCap)
 		}()
 
 		dash := dashboard.New(dashboard.Deps{
@@ -245,7 +245,7 @@ func runServe(args []string) int {
 	go func() {
 		_ = retryConnect(ctx, func(ctx context.Context) error {
 			return connectWhenPaired(ctx, br, os.Stderr)
-		}, os.Stderr, connectRetryMin, connectRetryMax)
+		}, os.Stderr, connectRetryFirst, connectRetryCap)
 	}()
 	return runStdio(ctx, server, os.Stderr)
 }
@@ -310,14 +310,14 @@ func tidyStore(st *store.Store, br *bridge.Bridge, errOut io.Writer) {
 }
 
 // Backoff for the http transport's startup connect: first retry after
-// connectRetryMin, doubling per failure up to connectRetryMax, forever. A
+// connectRetryFirst, doubling per failure up to connectRetryCap, forever. A
 // service manager starts serve at login, often before DNS answers, and
 // whatsmeow only auto-reconnects a connection that once existed — so an
 // initial connect that fails is never retried by anything else, and before
 // this loop the only remedy was a manual restart.
 const (
-	connectRetryMin = 5 * time.Second
-	connectRetryMax = time.Minute
+	connectRetryFirst = 5 * time.Second
+	connectRetryCap   = time.Minute
 )
 
 // retryConnect calls connect until it succeeds or ctx is done, sleeping a

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- CI lints from scratch instead of from a restored analysis cache, which
+  had hidden a finding every local `golangci-lint run` reported. Local and
+  CI lint now agree, and the code they both flagged is fixed.
+
 ## [0.4.0] - 2026-12-01
 
 ### Breaking / Behaviour changes

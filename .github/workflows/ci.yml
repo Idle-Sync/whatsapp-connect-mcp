@@ -19,6 +19,10 @@ jobs:
       - uses: golangci/golangci-lint-action@v8
         with:
           version: v2.12.2
+          # A restored analysis cache hid a revive finding that every clean
+          # run reports (#34). Lint from scratch so CI says what a local
+          # `golangci-lint run` says.
+          skip-cache: true
 
   test:
     runs-on: ubuntu-latest
