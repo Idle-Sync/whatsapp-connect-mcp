@@ -40,7 +40,7 @@ func (h *Handler) handleChats(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, http.StatusOK, rows)
 }
 
-func messageRows(msgs []store.MessageRow) []map[string]any {
+func (h *Handler) messageRows(msgs []store.MessageRow) []map[string]any {
 	rows := make([]map[string]any, len(msgs))
 	for i, m := range msgs {
 		rows[i] = map[string]any{
@@ -50,8 +50,34 @@ func messageRows(msgs []store.MessageRow) []map[string]any {
 			"id": m.ID, "chat": m.ChatJID, "has_media": m.HasMedia, "from_me": m.FromMe,
 			"quoted_id": m.QuotedID, // a reaction's target message (attached to it, not shown as a bubble)
 		}
+		if m.HasMedia {
+			rows[i]["media_kind"] = h.mediaKind(m)
+		}
 	}
 	return rows
+}
+
+// attachmentKinds are the row kinds that are themselves the attachment.
+var attachmentKinds = map[string]bool{
+	"image": true, "video": true, "video_note": true, "voice": true,
+	"audio": true, "document": true, "sticker": true,
+}
+
+// mediaKind is what a media row's attachment is, so the page can show a
+// template's or interactive message's header image inline like any image.
+// A row whose kind is an attachment kind is that attachment; any other
+// (a template, interactive or buttons message with a header) is read from
+// its stored media reference. "" when it cannot be told, which the page
+// shows as a download link.
+func (h *Handler) mediaKind(m store.MessageRow) string {
+	if attachmentKinds[m.Kind] {
+		return m.Kind
+	}
+	ref, _, _, err := h.deps.Store.MessageMediaRef(m.ChatJID, m.ID)
+	if err != nil {
+		return ""
+	}
+	return bridge.MediaKind(ref)
 }
 
 // cursor is the chat pane's position: the (ts, id) of the newest message
@@ -102,7 +128,7 @@ func (h *Handler) handleMessages(w http.ResponseWriter, r *http.Request) {
 			h.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store unavailable"})
 			return
 		}
-		h.writeJSON(w, http.StatusOK, map[string]any{"messages": messageRows(msgs), "around": around})
+		h.writeJSON(w, http.StatusOK, map[string]any{"messages": h.messageRows(msgs), "around": around})
 		return
 	}
 
@@ -115,7 +141,7 @@ func (h *Handler) handleMessages(w http.ResponseWriter, r *http.Request) {
 		}
 		// more is true when the page came back full, so the client knows
 		// another scroll-up can load further back.
-		h.writeJSON(w, http.StatusOK, map[string]any{"messages": messageRows(older), "more": len(older) == limit})
+		h.writeJSON(w, http.StatusOK, map[string]any{"messages": h.messageRows(older), "more": len(older) == limit})
 		return
 	}
 
@@ -133,7 +159,7 @@ func (h *Handler) handleMessages(w http.ResponseWriter, r *http.Request) {
 		h.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store unavailable"})
 		return
 	}
-	h.writeJSON(w, http.StatusOK, map[string]any{"messages": messageRows(msgs), "cursor": cursorOf(msgs, prev)})
+	h.writeJSON(w, http.StatusOK, map[string]any{"messages": h.messageRows(msgs), "cursor": cursorOf(msgs, prev)})
 }
 
 func (h *Handler) handleSearch(w http.ResponseWriter, r *http.Request) {
@@ -151,7 +177,7 @@ func (h *Handler) handleSearch(w http.ResponseWriter, r *http.Request) {
 	// A result list is read chat-first — "who was this with" before "what
 	// was said" — so each row carries its chat's display name, resolved
 	// once per distinct chat.
-	rows := messageRows(msgs)
+	rows := h.messageRows(msgs)
 	names := map[string]store.ChatRow{}
 	for i, m := range msgs {
 		c, seen := names[m.ChatJID]

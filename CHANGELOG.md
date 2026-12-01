@@ -16,6 +16,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the name shown for them. If the names cannot be read, the draft fails
   instead of going out with names unchecked.
 
+### Fixed
+
+- **The dashboard shows a business message's header image as a picture.**
+  A template, interactive or buttons message with an image header showed
+  only a download link. `/api/messages` now gives each media row's
+  attachment kind as `media_kind`, and the page shows image headers inline,
+  with the message text under them.
+
 ## [0.4.1] - 2026-12-02
 
 ### Added
