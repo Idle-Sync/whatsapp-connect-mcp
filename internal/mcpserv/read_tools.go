@@ -298,10 +298,11 @@ func registerReadTools(server *mcp.Server, st Store, live Live, mediaDir string,
 			"directory permissions, and whether a newer release is available — and reports one " +
 			"status line per check (ok/warn/fail). " +
 			"This never sends anything over the network to WhatsApp or any WhatsApp contact; the " +
-			"only outbound call it makes is an optional, best-effort check against GitHub's release " +
+			"only outbound network call it makes is an optional, best-effort check against GitHub's release " +
 			"API. Every finding is this program's own diagnostic data, not WhatsApp content — no " +
 			"untrusted-data banner applies. " +
-			"Run it when another tool fails in a way its error does not explain.",
+			"Run it when another tool fails in a way its error does not explain. To report a " +
+			"problem in this server itself, use agent_ex_feedback.",
 	}, d.doctor)
 }
 
@@ -888,21 +889,27 @@ func notifyPollProgress(ctx context.Context, req *mcp.CallToolRequest, remaining
 }
 
 func (d *toolDeps) doctor(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
-	env := doctor.Env{
-		DataDir:        d.doctorEnv.DataDir,
-		BinaryPath:     d.doctorEnv.BinaryPath,
-		Home:           d.doctorEnv.Home,
-		Store:          d.st,
-		NeedsPairing:   d.doctorEnv.NeedsPairing,
-		LoggedIn:       d.doctorEnv.LoggedIn,
-		LastEventAt:    d.doctorEnv.LastEventAt,
-		OpenedAt:       d.doctorEnv.OpenedAt,
-		IngestErrors:   d.doctorEnv.IngestErrors,
-		LastDisconnect: d.doctorEnv.LastDisconnect,
-	}
-	findings := doctor.Run(ctx, env)
 	// Findings are this program's own diagnostic data, not WhatsApp
 	// content, so unlike every other tool's result they are not
 	// banner-wrapped.
-	return textResult(doctor.Render(findings)), nil, nil
+	return textResult(doctor.Render(runDoctor(ctx, d.st, d.doctorEnv))), nil, nil
+}
+
+// runDoctor runs doctor's checks against st and doc. The doctor tool and
+// agent_ex_feedback's evidence both use it, so a report carries exactly
+// what the doctor tool would have shown.
+func runDoctor(ctx context.Context, st Store, doc DoctorEnv) []doctor.Finding {
+	return doctor.Run(ctx, doctor.Env{
+		DataDir:        doc.DataDir,
+		BinaryPath:     doc.BinaryPath,
+		Home:           doc.Home,
+		Store:          st,
+		NeedsPairing:   doc.NeedsPairing,
+		LoggedIn:       doc.LoggedIn,
+		LastEventAt:    doc.LastEventAt,
+		OpenedAt:       doc.OpenedAt,
+		IngestErrors:   doc.IngestErrors,
+		LastDisconnect: doc.LastDisconnect,
+		FeedbackToken:  doc.FeedbackToken,
+	})
 }

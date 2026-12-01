@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/clients"
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/config"
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/feedback"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/store"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/version"
 )
@@ -65,8 +67,9 @@ func TestRunGuardedPassesThroughNormalResult(t *testing.T) {
 
 // offlineRegistry mirrors the production registry but swaps the live
 // version check (real GitHub URL) for one pointed at a closed test server,
+// and the feedback check's GitHub CLI lookup for one that finds no login,
 // so tests that exercise the full check list never depend on network
-// access.
+// access or on the machine's own gh.
 func offlineRegistry(t *testing.T) []Check {
 	t.Helper()
 	srv := httptest.NewServer(nil)
@@ -76,6 +79,13 @@ func offlineRegistry(t *testing.T) []Check {
 
 	checks := registry()
 	checks[len(checks)-1] = Check{Name: "version", Run: checkVersion(client, url)}
+	for i, c := range checks {
+		if c.Name == "feedback" {
+			checks[i].Run = checkFeedback(func(context.Context, string) (string, error) {
+				return "", feedback.ErrNoCredentials
+			})
+		}
+	}
 	return checks
 }
 
@@ -521,5 +531,45 @@ func TestCheckClientsAcceptsHTTPEntry(t *testing.T) {
 	got := checkClients(context.Background(), Env{Home: home, BinaryPath: filepath.Join(home, "bin")})
 	if got.Status != StatusOK {
 		t.Fatalf("Status = %q, want %q for an http entry (finding: %+v)", got.Status, StatusOK, got)
+	}
+}
+
+// --- feedback check ---
+
+func TestCheckFeedback(t *testing.T) {
+	noLogin := func(context.Context, string) (string, error) {
+		return "", feedback.ErrNoCredentials
+	}
+	login := func(_ context.Context, configured string) (string, error) {
+		if configured != "" {
+			return configured, nil
+		}
+		return "gh-secret", nil
+	}
+	tests := []struct {
+		name    string
+		cfg     config.Config
+		resolve func(context.Context, string) (string, error)
+		want    string
+	}{
+		{"off", config.Config{FeedbackDisabled: true}, login, "turned off"},
+		{"no login", config.Config{}, noLogin, "drafts only"},
+		{"gh login", config.Config{}, login, "your gh login"},
+		{"configured token", config.Config{FeedbackGitHubToken: "cfg-secret"}, login, "feedback_github_token"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := config.Save(dir, tt.cfg); err != nil {
+				t.Fatal(err)
+			}
+			f := checkFeedback(tt.resolve)(context.Background(), Env{DataDir: dir})
+			if f.Check != "feedback" || f.Status != StatusOK || !strings.Contains(f.Detail, tt.want) {
+				t.Fatalf("finding = %+v, want ok mentioning %q", f, tt.want)
+			}
+			if strings.Contains(f.Detail+f.Fix, "secret") {
+				t.Fatalf("finding leaks the token: %+v", f)
+			}
+		})
 	}
 }

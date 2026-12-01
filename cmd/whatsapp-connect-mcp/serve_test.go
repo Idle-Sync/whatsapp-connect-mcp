@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/bridge"
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/config"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/mediapath"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/store"
 )
@@ -179,5 +180,14 @@ func TestUntilPairedStaysLiftedAfterALaterLogout(t *testing.T) {
 	needs = true // a WhatsApp-side logout
 	if guard() {
 		t.Fatal("guard came back after a logout, want it to stay lifted")
+	}
+}
+
+func TestNewFeedbackFilerHonoursTheOptOut(t *testing.T) {
+	if newFeedbackFiler(config.Config{FeedbackDisabled: true}, t.TempDir(), "") != nil {
+		t.Fatal("feedback_disabled still built a filer, so agent_ex_feedback would be listed")
+	}
+	if newFeedbackFiler(config.Config{}, t.TempDir(), "127.0.0.1:2178") == nil {
+		t.Fatal("no filer with feedback on")
 	}
 }

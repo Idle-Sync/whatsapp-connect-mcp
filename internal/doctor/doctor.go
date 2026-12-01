@@ -80,6 +80,10 @@ type Env struct {
 	// mid-run logout. Both are *bridge.Bridge methods of those names.
 	IngestErrors   func() uint64
 	LastDisconnect func() string
+	// FeedbackToken resolves the GitHub login agent_ex_feedback would
+	// post with; nil means feedback.ResolveToken, which asks the GitHub
+	// CLI. Tests set it so they never depend on the machine's own gh.
+	FeedbackToken func(ctx context.Context, configured string) (string, error)
 }
 
 // Check is one named diagnostic.

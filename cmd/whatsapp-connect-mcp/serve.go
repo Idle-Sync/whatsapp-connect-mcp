@@ -22,6 +22,7 @@ import (
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/config"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/dashboard"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/doctor"
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/feedback"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/gate"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/httpauth"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/instancelock"
@@ -182,7 +183,8 @@ func runServe(args []string) int {
 		LastEventAt: br.LastEventAt, OpenedAt: br.OpenedAt,
 		IngestErrors: br.IngestErrors, LastDisconnect: br.LastDisconnect,
 	}
-	server := mcpserv.New(st, config.NewScopeReader(dataDir, acct.Dir), br, g, &mcpserv.Scheduler{Gate: schedGate, Store: schedStore}, acct.Dir, doc)
+	server := mcpserv.New(st, config.NewScopeReader(dataDir, acct.Dir), br, g, &mcpserv.Scheduler{Gate: schedGate, Store: schedStore}, acct.Dir, doc,
+		newFeedbackFiler(cfg, dataDir, *httpAddr))
 
 	if *httpAddr != "" {
 		token, created, err := httpauth.LoadOrCreateToken(dataDir)
@@ -248,6 +250,34 @@ func runServe(args []string) int {
 		}, os.Stderr, connectRetryMin, connectRetryMax)
 	}()
 	return runStdio(ctx, server, os.Stderr)
+}
+
+// newFeedbackFiler builds what agent_ex_feedback files reports with, or
+// returns nil when config.json turns the tool off. The daily-limit log
+// sits in the machine's data directory, next to the setting, because the
+// reports go out under one person's GitHub login, not a WhatsApp
+// account's. The token is read from config.json on each use, as trust is,
+// so setting or changing it needs no restart.
+func newFeedbackFiler(cfg config.Config, dataDir, httpAddr string) *feedback.Filer {
+	if cfg.FeedbackDisabled {
+		return nil
+	}
+	transport := "stdio"
+	if httpAddr != "" {
+		transport = "http"
+	}
+	return feedback.New(feedback.Options{
+		DataDir:   dataDir,
+		Version:   version.String(),
+		Transport: transport,
+		Token: func(ctx context.Context) (string, error) {
+			c, err := config.Load(dataDir)
+			if err != nil {
+				return "", err
+			}
+			return feedback.ResolveToken(ctx, c.FeedbackGitHubToken)
+		},
+	})
 }
 
 // untilPaired wraps needsPairing so it reports true only until the first

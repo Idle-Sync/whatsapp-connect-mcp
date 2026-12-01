@@ -8,7 +8,7 @@ import "github.com/modelcontextprotocol/go-sdk/mcp"
 //
 // "Local" means the tool touches only this machine (the message store, the
 // schedule file); "open world" means it talks to WhatsApp's servers or
-// another outside service.
+// another outside service (GitHub, for doctor and agent_ex_feedback).
 
 // readLocal: reads the local message or schedule store and changes nothing.
 func readLocal() *mcp.ToolAnnotations {
@@ -26,7 +26,8 @@ func fetchToDisk(idempotent bool) *mcp.ToolAnnotations {
 	return &mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: idempotent, OpenWorldHint: new(true)}
 }
 
-// sendNew: puts something new into a chat; calling it again sends again.
+// sendNew: puts something new into a chat (or, for agent_ex_feedback, an
+// issue tracker); calling it again sends again.
 func sendNew() *mcp.ToolAnnotations {
 	return &mcp.ToolAnnotations{DestructiveHint: new(false), IdempotentHint: false, OpenWorldHint: new(true)}
 }
