@@ -76,7 +76,10 @@ func (d *feedbackDeps) agentExFeedback(ctx context.Context, _ *mcp.CallToolReque
 		if in.DraftToken == "" {
 			return nil, nil, errors.New("cancel needs the draft_token of the draft to discard")
 		}
-		d.fb.Cancel(in.DraftToken)
+		if !d.fb.Cancel(in.DraftToken) {
+			return textResult("no pending draft with that draft_token: it was already filed, " +
+				"cancelled, or expired, so there was nothing to cancel"), nil, nil
+		}
 		return textResult("cancelled: nothing was filed"), nil, nil
 	}
 
@@ -92,10 +95,8 @@ func (d *feedbackDeps) agentExFeedback(ctx context.Context, _ *mcp.CallToolReque
 		return textResult("filed: " + link), nil, nil
 	}
 
-	local := feedback.Local{
-		Names:  d.knownNames(in.Title, in.WhatHappened, in.Expected, in.ErrorText),
-		Doctor: d.doctor(ctx),
-	}
+	chats, people := d.knownNames(in.Title, in.WhatHappened, in.Expected, in.ErrorText)
+	local := feedback.Local{Names: chats, People: people, Doctor: d.doctor(ctx)}
 	draft, err := d.fb.Draft(ctx, r, local)
 	if err != nil {
 		return nil, nil, err
@@ -104,24 +105,23 @@ func (d *feedbackDeps) agentExFeedback(ctx context.Context, _ *mcp.CallToolReque
 }
 
 // knownNames looks up the words of a report as chat and contact names and
-// returns the full names found, for the redactor to replace wherever one
-// appears in full. A lookup error drops that word's names rather than
-// failing the report; the user still reads the preview.
-func (d *feedbackDeps) knownNames(texts ...string) []string {
-	var names []string
+// returns the names found: chat names, and contact names (which the
+// redactor also takes out by each part). A lookup error drops that word's
+// names rather than failing the report; the user still reads the preview.
+func (d *feedbackDeps) knownNames(texts ...string) (chats, people []string) {
 	for _, w := range feedback.NameCandidates(maxNameLookups, texts...) {
-		if chats, err := d.st.Chats(w, true, store.MaxLimit); err == nil {
-			for _, c := range chats {
-				names = append(names, c.Name)
+		if rows, err := d.st.Chats(w, true, store.MaxLimit); err == nil {
+			for _, c := range rows {
+				chats = append(chats, c.Name)
 			}
 		}
-		if contacts, err := d.st.SearchContacts(w, store.MaxLimit); err == nil {
-			for _, c := range contacts {
-				names = append(names, c.Name)
+		if rows, err := d.st.SearchContacts(w, store.MaxLimit); err == nil {
+			for _, c := range rows {
+				people = append(people, c.Name)
 			}
 		}
 	}
-	return names
+	return chats, people
 }
 
 // summarizeFindings is doctor's findings as a report carries them: the

@@ -81,9 +81,11 @@ type Report struct {
 // Local is what the caller knows about this install that the report's
 // redaction and evidence need.
 type Local struct {
-	// Names are chat and contact names to redact wherever they appear in
-	// full. See NameCandidates for how a caller finds them.
-	Names []string
+	// Names are chat names to redact wherever they appear in full;
+	// People are contact names, redacted in full and by each part. See
+	// NameCandidates for how a caller finds them.
+	Names  []string
+	People []string
 	// Doctor is a short summary of doctor's findings.
 	Doctor string
 }
@@ -177,7 +179,7 @@ func (f *Filer) Draft(ctx context.Context, r Report, local Local) (Draft, error)
 		return Draft{}, err
 	}
 
-	red := newRedactor(local.Names)
+	red := newRedactor(local.Names, local.People)
 	title := red.text(strings.TrimSpace(r.Title))
 	body := renderBody(red, r, f.opts.Version, f.opts.Transport, local.Doctor)
 	d := Draft{Body: body}
@@ -233,8 +235,12 @@ func (f *Filer) Draft(ctx context.Context, r Report, local Local) (Draft, error)
 
 // Commit posts the draft behind token, provided r is the report it was
 // drafted from and it has not expired or been used. It returns the URL of
-// the new issue or comment. A token is good for one post at most, even
-// when the post fails, since a failure partway may still have posted.
+// the new issue or comment.
+//
+// A token is good for one post at most, and the post is counted against
+// the daily limit before it is sent, not after: a request that times out
+// or gets an unreadable reply may still have posted, and must neither be
+// retried on the same approval nor slip past the limit.
 func (f *Filer) Commit(ctx context.Context, r Report, token string) (string, error) {
 	f.postMu.Lock()
 	defer f.postMu.Unlock()
@@ -255,25 +261,28 @@ func (f *Filer) Commit(ctx context.Context, r Report, token string) (string, err
 	if len(posted) >= f.opts.DailyLimit {
 		return "", limitError(posted, f.opts.DailyLimit)
 	}
-
-	f.Cancel(token) // claimed: one post per approval
-	var link string
-	if p.commentOn > 0 {
-		link, err = f.gh.comment(ctx, ghToken, p.commentOn, p.body)
-	} else {
-		link, err = f.gh.create(ctx, ghToken, p.title, p.body)
-	}
-	if err != nil {
+	if err := writePosts(f.opts.DataDir, append(posted, now.Unix())); err != nil {
 		return "", err
 	}
-	if err := writePosts(f.opts.DataDir, append(posted, now.Unix())); err != nil {
-		return link, fmt.Errorf("posted %s, but %w", link, err)
+	f.discard(token) // claimed: one post per approval
+
+	if p.commentOn > 0 {
+		return f.gh.comment(ctx, ghToken, p.commentOn, p.body)
 	}
-	return link, nil
+	return f.gh.create(ctx, ghToken, p.title, p.body)
 }
 
-// Cancel discards a pending draft. It reports whether one was discarded.
+// Cancel discards a pending draft. It reports whether one was discarded;
+// false means there was nothing left to cancel, because the draft was
+// already posted, had expired, or never existed. It waits for a commit in
+// progress, so a "no" can never report success while a post goes out.
 func (f *Filer) Cancel(token string) bool {
+	f.postMu.Lock()
+	defer f.postMu.Unlock()
+	return f.discard(token)
+}
+
+func (f *Filer) discard(token string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, ok := f.drafts[token]; !ok {

@@ -143,13 +143,15 @@ Point it at customers and you will lose the number.
 ## What it gives your MCP client
 
 Twenty-nine tools: fifteen read tools, thirteen send tools, and one for
-reporting problems with this server, described below. Each one carries MCP tool annotations (read-only, destructive,
-idempotent, open-world), so a client can tell a local lookup from a call
-that reaches WhatsApp or changes something there.
+reporting problems with this server, described below. Each one carries MCP
+tool annotations (read-only, destructive, idempotent, open-world), so a
+client can tell a local lookup from a call that reaches WhatsApp or
+changes something there.
 
 A server started before pairing still answers: it lists every tool, and
 every call except `doctor` and `agent_ex_feedback` returns a "not paired,
-run `setup`" error until pairing completes. The tools then start working without a restart.
+run `setup`" error until pairing completes. The tools then start working
+without a restart.
 
 ### Read / search (no gate)
 

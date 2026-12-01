@@ -298,7 +298,7 @@ func registerReadTools(server *mcp.Server, st Store, live Live, mediaDir string,
 			"directory permissions, and whether a newer release is available — and reports one " +
 			"status line per check (ok/warn/fail). " +
 			"This never sends anything over the network to WhatsApp or any WhatsApp contact; the " +
-			"only outbound call it makes is an optional, best-effort check against GitHub's release " +
+			"only outbound network call it makes is an optional, best-effort check against GitHub's release " +
 			"API. Every finding is this program's own diagnostic data, not WhatsApp content — no " +
 			"untrusted-data banner applies. " +
 			"Run it when another tool fails in a way its error does not explain. To report a " +
@@ -910,5 +910,6 @@ func runDoctor(ctx context.Context, st Store, doc DoctorEnv) []doctor.Finding {
 		OpenedAt:       doc.OpenedAt,
 		IngestErrors:   doc.IngestErrors,
 		LastDisconnect: doc.LastDisconnect,
+		FeedbackToken:  doc.FeedbackToken,
 	})
 }

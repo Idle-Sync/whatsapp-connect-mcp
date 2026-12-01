@@ -35,6 +35,9 @@ type DoctorEnv struct {
 	// mid-run logout. Both are *bridge.Bridge methods of those names.
 	IngestErrors   func() uint64
 	LastDisconnect func() string
+	// FeedbackToken overrides how doctor's feedback check finds a GitHub
+	// login; nil asks the GitHub CLI. Only tests set it.
+	FeedbackToken func(ctx context.Context, configured string) (string, error)
 }
 
 // Store is the read query API this package needs. It mirrors *store.Store's

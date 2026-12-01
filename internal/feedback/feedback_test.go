@@ -377,10 +377,13 @@ func TestCommentOnRefusesMissingIssueAndPullRequest(t *testing.T) {
 	}
 }
 
-func TestFailedPostConsumesTheDraftAndIsNotCounted(t *testing.T) {
+// TestFailedPostConsumesTheDraftAndIsCounted: a failed request may still
+// have posted, so the approval is used up and the attempt counts against
+// the daily limit.
+func TestFailedPostConsumesTheDraftAndIsCounted(t *testing.T) {
 	gh, srv := newFakeGitHub(t)
 	gh.fail = http.StatusUnauthorized
-	f, _, dir := newTestFiler(t, srv, nil)
+	f, c, dir := newTestFiler(t, srv, nil)
 	r := sampleReport()
 	d, _ := f.Draft(context.Background(), r, Local{})
 	_, err := f.Commit(context.Background(), r, d.Token)
@@ -390,8 +393,9 @@ func TestFailedPostConsumesTheDraftAndIsNotCounted(t *testing.T) {
 	if _, err := f.Commit(context.Background(), r, d.Token); !errors.Is(err, errDraftInvalid) {
 		t.Fatalf("retry: err = %v, want errDraftInvalid", err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, logFileName)); !os.IsNotExist(err) {
-		t.Fatal("a failed post was counted against the limit")
+	posted, err := recentPosts(dir, c.now)
+	if err != nil || len(posted) != 1 {
+		t.Fatalf("recorded %v, %v; want the failed attempt counted", posted, err)
 	}
 }
 

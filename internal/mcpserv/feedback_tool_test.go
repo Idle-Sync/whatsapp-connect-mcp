@@ -101,6 +101,11 @@ func TestAgentExFeedbackDraftThenCommit(t *testing.T) {
 	if got := callFeedback(t, d, in); got != "filed: https://github.com/x/40" {
 		t.Fatalf("commit said %q", got)
 	}
+	// A late "no" must not claim nothing was filed.
+	cancel := feedbackInput{DraftToken: m[1], Cancel: true}
+	if got := callFeedback(t, d, cancel); strings.Contains(got, "nothing was filed") {
+		t.Fatalf("cancel after commit said %q", got)
+	}
 	if len(api.created) != 1 || !strings.Contains(api.created[0]["body"], "[name]'s messages") {
 		t.Fatalf("posted %+v", api.created)
 	}

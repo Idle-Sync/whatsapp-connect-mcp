@@ -63,8 +63,8 @@ type hints struct {
 
 // wantHints is the annotation every tool must carry. "Local" tools touch
 // only this machine; the rest reach WhatsApp's servers (or, for doctor,
-// GitHub's release API; for agent_ex_feedback, GitHub's issues). Changing a row here should mean the tool's
-// behaviour changed.
+// GitHub's release API; for agent_ex_feedback, GitHub's issues). Changing
+// a row here should mean the tool's behaviour changed.
 var wantHints = map[string]hints{
 	// Reads of the local message and schedule stores.
 	"list_chats":           {readOnly: true, idempotent: true},
@@ -187,8 +187,9 @@ func TestFeedbackDisabledLeavesToolOut(t *testing.T) {
 }
 
 // TestUnpairedServerListsToolsAndRefusesCalls: before pairing, the server
-// still answers tools/list with every tool, every call but doctor returns
-// the pairing error, and the guard lifts as soon as pairing lands.
+// still answers tools/list with every tool, every call but doctor and
+// agent_ex_feedback returns the pairing error, and the guard lifts as soon
+// as pairing lands.
 func TestUnpairedServerListsToolsAndRefusesCalls(t *testing.T) {
 	var paired atomic.Bool
 	cs := connectTestClient(t, func(s *mcp.Server) {

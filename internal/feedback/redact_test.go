@@ -3,6 +3,7 @@ package feedback
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestRedactRemovesPrivateDetails(t *testing.T) {
@@ -18,6 +19,13 @@ func TestRedactRemovesPrivateDetails(t *testing.T) {
 		{"unix path", "opened /home/someone/.config/whatsapp-connect-mcp/messages.db", "opened [path]"},
 		{"home path", "file ~/Desktop/report.pdf missing", "file [path] missing"},
 		{"quoted path", `path="/tmp/x/y.ogg"`, `path="[path]"`},
+		{"backticked path", "opened `/home/someone/x.db` and failed", "opened `[path]` and failed"},
+		{"path after colon", "path:/home/someone/x.db", "path:[path]"},
+		{"path after comma", "tried a,/srv/data/x.db", "tried a,[path]"},
+		{"file url path", "file:/home/someone/x.jpg", "file:[path]"},
+		{"windows forward slashes", "at C:/Users/someone/x.jpg", "at [path]"},
+		{"phone after a date", "sent 2026-12-01 (415) 555-1234 failed", "sent 2026-12-01 ([phone] failed"},
+		{"phone after a date, no brackets", "on 2026-12-01 07911 123456", "on 2026-12-01 [phone]"},
 		{"windows path", `at C:\Users\someone\AppData\x.db`, "at [path]"},
 		{"github token", "token ghp_abcdefghijklmnopqrstuvwxyz0123456789", "token [token]"},
 		{"hex secret", "draft_token 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 expired",
@@ -25,7 +33,7 @@ func TestRedactRemovesPrivateDetails(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			r := newRedactor(nil)
+			r := newRedactor(nil, nil)
 			if got := r.text(tt.in); got != tt.want {
 				t.Fatalf("redact(%q) = %q, want %q", tt.in, got, tt.want)
 			}
@@ -48,7 +56,7 @@ func TestRedactKeepsOrdinaryText(t *testing.T) {
 		"and/or the doctor tool",
 		"get_message_context_with_a_really_long_name_here works",
 	} {
-		r := newRedactor(nil)
+		r := newRedactor(nil, nil)
 		if got := r.text(in); got != in {
 			t.Errorf("redact(%q) = %q, want it unchanged", in, got)
 		}
@@ -56,7 +64,7 @@ func TestRedactKeepsOrdinaryText(t *testing.T) {
 }
 
 func TestRedactNames(t *testing.T) {
-	r := newRedactor([]string{"Ann", "Ann Lee", "Family Group", "Al", "  "})
+	r := newRedactor([]string{"Ann", "Ann Lee", "Family Group", "Al", "  "}, nil)
 	got := r.text("Ann Lee wrote in Family group; ann replied. Annual report and Al unchanged.")
 	want := "[name] wrote in [name]; [name] replied. Annual report and Al unchanged."
 	if got != want {
@@ -75,5 +83,32 @@ func TestNameCandidates(t *testing.T) {
 	got = NameCandidates(10, "Ann and ann", "Bob's")
 	if strings.Join(got, ",") != "Ann,and,Bob" {
 		t.Fatalf("got %v", got)
+	}
+}
+
+// TestRedactPeopleByPart: a contact's first name alone still names them.
+// Chat names are not split, since their parts are ordinary words.
+func TestRedactPeopleByPart(t *testing.T) {
+	r := newRedactor([]string{"Family Group"}, []string{"Priya Shah"})
+	got := r.text("Asked for Priya's messages; Shah replied in the family chat.")
+	if got != "Asked for [name]'s messages; [name] replied in the family chat." {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// TestRedactNamesAroundCaseChangingLetters: letters whose lowercase form
+// has a different byte length must neither crash redaction nor shift
+// where it cuts.
+func TestRedactNamesAroundCaseChangingLetters(t *testing.T) {
+	for _, in := range []string{"Ⱥ Ann Lee", "İİİİ Ann Lee", "\u212a\u212a Ann Lee"} {
+		r := newRedactor(nil, []string{"Ann Lee"})
+		got := r.text(in)
+		if strings.Contains(got, "Ann") || strings.Contains(got, "Lee") || !utf8.ValidString(got) {
+			t.Errorf("redact(%q) = %q", in, got)
+		}
+	}
+	r := newRedactor(nil, []string{"Kelvin"})
+	if got := r.text("\u212aELVIN wrote"); got != "[name] wrote" {
+		t.Errorf("case-folded name kept: %q", got)
 	}
 }

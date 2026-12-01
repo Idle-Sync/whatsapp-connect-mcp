@@ -72,9 +72,9 @@ func checkChatScope(_ context.Context, env Env) Finding {
 
 // checkFeedback reports whether the agent_ex_feedback tool is on and,
 // if so, whether it can post or only hand the user a draft to file by
-// hand. resolve is feedback.ResolveToken, injected so a test does not
-// depend on the GitHub CLI installed on the machine running it. The token
-// itself never reaches the finding.
+// hand. resolve is feedback.ResolveToken unless env.FeedbackToken
+// overrides it, so a test does not depend on the GitHub CLI installed on
+// the machine running it. The token itself never reaches the finding.
 func checkFeedback(resolve func(context.Context, string) (string, error)) func(context.Context, Env) Finding {
 	return func(ctx context.Context, env Env) Finding {
 		cfg, err := config.Load(env.DataDir)
@@ -83,6 +83,9 @@ func checkFeedback(resolve func(context.Context, string) (string, error)) func(c
 		}
 		if cfg.FeedbackDisabled {
 			return Finding{Check: "feedback", Status: StatusOK, Detail: "agent_ex_feedback is turned off (feedback_disabled in config.json)"}
+		}
+		if env.FeedbackToken != nil {
+			resolve = env.FeedbackToken
 		}
 		if _, err := resolve(ctx, cfg.FeedbackGitHubToken); err != nil {
 			return Finding{

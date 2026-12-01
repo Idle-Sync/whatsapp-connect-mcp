@@ -10,6 +10,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/feedback"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/store"
 )
 
@@ -908,7 +909,7 @@ func TestDownloadMediaSelectorValidation(t *testing.T) {
 func TestDoctorResultIsNotBannerWrapped(t *testing.T) {
 	dataDir := t.TempDir()
 	st := &fakeStore{}
-	env := DoctorEnv{Home: dataDir, BinaryPath: filepath.Join(dataDir, "bin"), LoggedIn: func() bool { return false }}
+	env := DoctorEnv{Home: dataDir, BinaryPath: filepath.Join(dataDir, "bin"), LoggedIn: func() bool { return false }, FeedbackToken: noGitHubLogin}
 	d := &toolDeps{st: st, live: &fakeLive{}, mediaDir: dataDir, doctorEnv: env}
 
 	result, _, err := d.doctor(context.Background(), nil, struct{}{})
@@ -928,7 +929,7 @@ func TestDoctorResultIsNotBannerWrapped(t *testing.T) {
 func TestDoctorPropagatesDatabaseIntegrityFailure(t *testing.T) {
 	dataDir := t.TempDir()
 	st := &fakeStore{quickCheckErr: errors.New("corrupt")}
-	d := &toolDeps{st: st, live: &fakeLive{}, mediaDir: dataDir, doctorEnv: DoctorEnv{Home: dataDir, BinaryPath: filepath.Join(dataDir, "bin")}}
+	d := &toolDeps{st: st, live: &fakeLive{}, mediaDir: dataDir, doctorEnv: DoctorEnv{Home: dataDir, BinaryPath: filepath.Join(dataDir, "bin"), FeedbackToken: noGitHubLogin}}
 
 	result, _, err := d.doctor(context.Background(), nil, struct{}{})
 	if err != nil {
@@ -1268,4 +1269,10 @@ func TestListMessagesRendersTimestampsInRequestedTZ(t *testing.T) {
 	if !strings.Contains(resultText(t, result), "2026-08-18T18:04:56+05:30") {
 		t.Fatalf("rows = %q, want the timestamp rendered in IST", resultText(t, result))
 	}
+}
+
+// noGitHubLogin stands in for the GitHub CLI in doctor's feedback check,
+// so these tests never depend on the machine's own gh login.
+func noGitHubLogin(context.Context, string) (string, error) {
+	return "", feedback.ErrNoCredentials
 }

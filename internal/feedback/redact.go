@@ -30,14 +30,16 @@ var (
 	githubTokenPattern = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b`)
 	longSecretPattern  = regexp.MustCompile(`\b[A-Za-z0-9+_=-]{32,}\b`)
 	// Paths: absolute Unix paths, home-relative paths and Windows drive
-	// paths. A Unix path must start the text or follow a space, quote,
-	// bracket or "=", so the "//" after "https:" and the "/" in "and/or"
-	// are left alone.
-	unixPathPattern    = regexp.MustCompile(`(^|[\s"'(\[=])((?:~|/)[^\s"'()\[\]<>]*/[^\s"'()\[\]<>]*)`)
-	windowsPathPattern = regexp.MustCompile(`\b[A-Za-z]:\\[^\s"'<>]*`)
+	// paths. A Unix path must start the text or follow any character that
+	// cannot be part of a word or a path, so the "/" in "and/or" is left
+	// alone while a path in backticks, after a comma or straight after a
+	// colon is caught. The one thing after a colon that is not a path is
+	// a URL's "//", which isUnixPath lets through.
+	unixPathPattern    = regexp.MustCompile("(^|[^\\w/.~-])((?:~|/)[^\\s\"'`()\\[\\]<>,;]*/[^\\s\"'`()\\[\\]<>,;]*)")
+	windowsPathPattern = regexp.MustCompile("\\b[A-Za-z]:[\\\\/][^\\s\"'`<>]*")
 	// Phone numbers: a run of digits with the separators people write
 	// them with. Whether a match is a phone number is decided by
-	// isPhoneNumber, which counts digits and lets dates through.
+	// redactor.phone, which counts digits and lets dates through.
 	phoneCandidatePattern = regexp.MustCompile(`\+?\d[\d ().-]{5,}\d`)
 	isoDatePattern        = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}`)
 )
@@ -61,14 +63,27 @@ const minNameLen = 3
 // redactor removes private details from free text, counting what it
 // removed so the preview can say so.
 type redactor struct {
-	names []string // longest first, so "Ann Lee" is replaced before "Ann"
+	// names match case-insensitively on whole words, longest name first,
+	// so "Ann Lee" is replaced before "Ann".
+	names []*regexp.Regexp
 	count int
 }
 
-func newRedactor(names []string) *redactor {
-	seen := make(map[string]bool, len(names))
-	kept := make([]string, 0, len(names))
-	for _, n := range names {
+// newRedactor builds a redactor for chat names (replaced where they
+// appear in full) and people's names (replaced in full and also by each
+// part of them: "Priya Shah" also takes out "Priya" and "Shah", since a
+// report saying "Priya's messages" names her just as well). Group and
+// chat names are not split, because their parts are ordinary words such
+// as "Family" or "Team".
+func newRedactor(names, people []string) *redactor {
+	all := append([]string(nil), names...)
+	for _, p := range people {
+		all = append(all, p)
+		all = append(all, strings.FieldsFunc(p, func(r rune) bool { return !unicode.IsLetter(r) })...)
+	}
+	seen := make(map[string]bool, len(all))
+	kept := make([]string, 0, len(all))
+	for _, n := range all {
 		n = strings.TrimSpace(n)
 		key := strings.ToLower(n)
 		if len([]rune(n)) < minNameLen || seen[key] {
@@ -78,12 +93,20 @@ func newRedactor(names []string) *redactor {
 		kept = append(kept, n)
 	}
 	sort.Slice(kept, func(i, j int) bool { return len(kept[i]) > len(kept[j]) })
-	return &redactor{names: kept}
+	r := &redactor{}
+	for _, n := range kept {
+		// Matching on the original text, never on a lowercased copy: some
+		// letters change byte length when lowercased, and positions found
+		// in a copy would cut the original in the wrong place.
+		r.names = append(r.names, regexp.MustCompile("(?i)"+regexp.QuoteMeta(n)))
+	}
+	return r
 }
 
 // text returns s with every private detail replaced by its placeholder.
 // The order matters: JIDs before emails (a JID is shaped like one), tokens
 // before paths and phone numbers (a token may contain "/" or digit runs).
+// A phone number's opening bracket stays behind: "([phone]".
 func (r *redactor) text(s string) string {
 	s = r.replace(jidPattern, s, placeholderJID)
 	s = r.replace(emailPattern, s, placeholderEmail)
@@ -96,18 +119,42 @@ func (r *redactor) text(s string) string {
 		}
 		return placeholderToken
 	})
-	s = r.replaceSubmatch(unixPathPattern, s, placeholderPath)
+	// Windows paths first: "C:/Users/x" also has the shape of a Unix path
+	// after a colon, which would leave the drive letter behind.
 	s = r.replace(windowsPathPattern, s, placeholderPath)
-	s = r.replaceFunc(phoneCandidatePattern, s, func(m string) string {
-		if !isPhoneNumber(m) {
-			return m
-		}
-		return placeholderPhone
-	})
-	for _, n := range r.names {
-		s = r.replaceName(s, n)
+	s = r.replacePaths(s)
+	s = phoneCandidatePattern.ReplaceAllStringFunc(s, r.phone)
+	for _, re := range r.names {
+		s = r.replaceName(s, re)
 	}
 	return s
+}
+
+// phone redacts a digit run that is a phone number: at least seven
+// digits. A run that starts with an ISO date keeps the date and is
+// judged on what follows it, since the separators a phone number is
+// written with also join a date to the number after it.
+func (r *redactor) phone(m string) string {
+	if date := isoDatePattern.FindString(m); date != "" {
+		rest := m[len(date):]
+		trimmed := strings.TrimLeft(rest, " .-")
+		if trimmed == "" {
+			return m
+		}
+		gap := rest[:len(rest)-len(trimmed)]
+		return date + gap + phoneCandidatePattern.ReplaceAllStringFunc(trimmed, r.phone)
+	}
+	digits := 0
+	for _, c := range m {
+		if c >= '0' && c <= '9' {
+			digits++
+		}
+	}
+	if digits < 7 {
+		return m
+	}
+	r.count++
+	return placeholderPhone
 }
 
 func (r *redactor) replace(re *regexp.Regexp, s, placeholder string) string {
@@ -124,37 +171,32 @@ func (r *redactor) replaceFunc(re *regexp.Regexp, s string, f func(string) strin
 	})
 }
 
-// replaceSubmatch replaces the second capture group of each match, keeping
-// the first (the character before a path, which is not part of it).
-func (r *redactor) replaceSubmatch(re *regexp.Regexp, s, placeholder string) string {
-	return re.ReplaceAllStringFunc(s, func(m string) string {
-		sub := re.FindStringSubmatch(m)
+// replacePaths replaces each Unix path, keeping the character before it,
+// which is not part of the path. A "//" straight after a colon is the
+// rest of a URL ("https://..."), not a path.
+func (r *redactor) replacePaths(s string) string {
+	return unixPathPattern.ReplaceAllStringFunc(s, func(m string) string {
+		sub := unixPathPattern.FindStringSubmatch(m)
+		if sub[1] == ":" && strings.HasPrefix(sub[2], "//") {
+			return m
+		}
 		r.count++
-		return sub[1] + placeholder
+		return sub[1] + placeholderPath
 	})
 }
 
-// replaceName replaces every whole-word, case-insensitive occurrence of
-// name in s.
-func (r *redactor) replaceName(s, name string) string {
-	lower := strings.ToLower(s)
-	needle := strings.ToLower(name)
+// replaceName replaces every whole-word occurrence of re's name in s.
+func (r *redactor) replaceName(s string, re *regexp.Regexp) string {
 	var b strings.Builder
 	i := 0
-	for {
-		j := strings.Index(lower[i:], needle)
-		if j < 0 {
-			break
+	for _, loc := range re.FindAllStringIndex(s, -1) {
+		if !wordBoundary(s, loc[0], loc[1]) {
+			continue
 		}
-		start, end := i+j, i+j+len(needle)
-		if wordBoundary(s, start, end) {
-			b.WriteString(s[i:start])
-			b.WriteString(placeholderName)
-			r.count++
-		} else {
-			b.WriteString(s[i:end])
-		}
-		i = end
+		b.WriteString(s[i:loc[0]])
+		b.WriteString(placeholderName)
+		r.count++
+		i = loc[1]
 	}
 	b.WriteString(s[i:])
 	return b.String()
@@ -178,26 +220,10 @@ func wordBoundary(s string, start, end int) bool {
 	return true
 }
 
-// isPhoneNumber decides whether a digit run is a phone number: at least
-// seven digits, and not an ISO date (which also matches the run).
-func isPhoneNumber(m string) bool {
-	if isoDatePattern.MatchString(m) {
-		return false
-	}
-	digits := 0
-	for _, c := range m {
-		if c >= '0' && c <= '9' {
-			digits++
-		}
-	}
-	return digits >= 7
-}
-
 // NameCandidates returns the distinct words in texts worth looking up as
 // chat or contact names: letters only, at least minNameLen long, at most
-// limit of them. A caller looks each one up and passes the full names
-// found back in as Local.Names; redact then replaces only names that
-// appear in the text in full.
+// limit of them. A caller looks each one up and passes the names found
+// back in as Local.Names and Local.People.
 func NameCandidates(limit int, texts ...string) []string {
 	seen := make(map[string]bool)
 	var out []string
