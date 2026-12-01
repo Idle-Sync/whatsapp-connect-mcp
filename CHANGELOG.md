@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`agent_ex_feedback`: agents can report problems with this server.**
+  When a tool errors, a description misleads, or a tool is missing, an
+  agent can file it as an issue on this repository from the user's own
+  GitHub login, instead of the finding being lost in chat. It follows the
+  send tools' draft-then-commit flow with no trusted shortcut: the first
+  call posts nothing and returns the exact text and a `draft_token`, and
+  only the re-issued call with that token posts it. It checks for existing
+  issues first and offers a comment on a likely match instead. It adds the
+  version, OS, transport and `doctor`'s findings itself, and replaces JIDs,
+  phone numbers, emails, paths, tokens, and the names of chats and contacts
+  it finds in the agent's text with placeholders. It posts with the GitHub
+  CLI's login or `feedback_github_token` in `config.json`; without either
+  it returns the draft and a prefilled link. At most 3 posts a day,
+  counted across restarts. `"feedback_disabled": true` in `config.json`
+  removes the tool, and `doctor` reports which of these states applies.
+  Like `doctor`, it works before pairing.
+
 ### Fixed
 
 - **Business messages are stored with their text.** Templates,

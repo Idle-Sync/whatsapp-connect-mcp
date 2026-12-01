@@ -12,6 +12,7 @@ import (
 
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/clients"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/config"
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/feedback"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/version"
 )
 
@@ -33,6 +34,7 @@ func registry() []Check {
 		{Name: "clients", Run: checkClients},
 		{Name: "chat scope", Run: checkChatScope},
 		{Name: "permissions", Run: checkPermissions},
+		{Name: "feedback", Run: checkFeedback(feedback.ResolveToken)},
 		{Name: "version", Run: checkVersion(&http.Client{Timeout: versionCheckTimeout}, releaseAPIURL)},
 	}
 }
@@ -65,6 +67,39 @@ func checkChatScope(_ context.Context, env Env) Finding {
 		Check:  "chat scope",
 		Status: StatusOK,
 		Detail: fmt.Sprintf("agents may read %s", plural(len(cfg.ReadableChats), "chat", "chats")),
+	}
+}
+
+// checkFeedback reports whether the agent_ex_feedback tool is on and,
+// if so, whether it can post or only hand the user a draft to file by
+// hand. resolve is feedback.ResolveToken unless env.FeedbackToken
+// overrides it, so a test does not depend on the GitHub CLI installed on
+// the machine running it. The token itself never reaches the finding.
+func checkFeedback(resolve func(context.Context, string) (string, error)) func(context.Context, Env) Finding {
+	return func(ctx context.Context, env Env) Finding {
+		cfg, err := config.Load(env.DataDir)
+		if err != nil {
+			return Finding{Check: "feedback", Status: StatusWarn, Detail: "config unreadable — cannot report the feedback tool"}
+		}
+		if cfg.FeedbackDisabled {
+			return Finding{Check: "feedback", Status: StatusOK, Detail: "agent_ex_feedback is turned off (feedback_disabled in config.json)"}
+		}
+		if env.FeedbackToken != nil {
+			resolve = env.FeedbackToken
+		}
+		if _, err := resolve(ctx, cfg.FeedbackGitHubToken); err != nil {
+			return Finding{
+				Check:  "feedback",
+				Status: StatusOK,
+				Detail: "agent_ex_feedback drafts only, for you to file by hand: no GitHub login",
+				Fix:    "to let it post after your approval, run `gh auth login` or set feedback_github_token in config.json",
+			}
+		}
+		source := "your gh login"
+		if cfg.FeedbackGitHubToken != "" {
+			source = "feedback_github_token"
+		}
+		return Finding{Check: "feedback", Status: StatusOK, Detail: "agent_ex_feedback posts with " + source + ", after your approval of each report"}
 	}
 }
 
