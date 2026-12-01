@@ -661,7 +661,7 @@ func (d *toolDeps) downloadOne(ctx context.Context, chatJID, destDir, messageID 
 		return "", "", err
 	}
 
-	savedName, err := medianame.SavedFilename(messageID, kind, filename)
+	savedName, err := medianame.SavedFilename(messageID, attachmentKind(d.live.MediaKind(ref), kind), filename)
 	if err != nil {
 		return "", "", err
 	}
@@ -912,4 +912,16 @@ func runDoctor(ctx context.Context, st Store, doc DoctorEnv) []doctor.Finding {
 		LastDisconnect: doc.LastDisconnect,
 		FeedbackToken:  doc.FeedbackToken,
 	})
+}
+
+// attachmentKind is the kind a saved file's extension is chosen by: the
+// attachment's own when the reference names one, else the row's. They
+// differ for a template or interactive message, whose row kind says what
+// the message is and whose header attachment is an image, video or
+// document.
+func attachmentKind(fromRef, rowKind string) string {
+	if fromRef != "" {
+		return fromRef
+	}
+	return rowKind
 }

@@ -77,6 +77,9 @@ type Live interface {
 	GroupInfo(ctx context.Context, groupJID string) (subject, description, ownerJID string, admins []string, err error)
 	Blocklist(ctx context.Context) ([]string, error)
 	DownloadMedia(ctx context.Context, ref []byte, destDir, filename string) (string, error)
+	// MediaKind names the attachment ref holds ("image", "document", …),
+	// or "" for none; the saved file's extension follows it.
+	MediaKind(ref []byte) string
 	RequestOlderMessages(ctx context.Context, chatJID, msgID string, fromMe bool, ts int64, count int) error
 }
 
