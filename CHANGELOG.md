@@ -7,11 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`agent_ex_feedback`: agents can report problems with this server.**
+  When a tool errors, a description misleads, or a tool is missing, an
+  agent can file it as an issue on this repository from the user's own
+  GitHub login, instead of the finding being lost in chat. It follows the
+  send tools' draft-then-commit flow with no trusted shortcut: the first
+  call posts nothing and returns the exact text and a `draft_token`, and
+  only the re-issued call with that token posts it. It checks for existing
+  issues first and offers a comment on a likely match instead. It adds the
+  version, OS, transport and `doctor`'s findings itself, and replaces JIDs,
+  phone numbers, emails, paths, tokens, and the names of chats and contacts
+  it finds in the agent's text with placeholders. It posts with the GitHub
+  CLI's login or `feedback_github_token` in `config.json`; without either
+  it returns the draft and a prefilled link. At most 3 posts a day,
+  counted across restarts. `"feedback_disabled": true` in `config.json`
+  removes the tool, and `doctor` reports which of these states applies.
+  Like `doctor`, it works before pairing.
+
 ### Changed
 
 - CI lints from scratch instead of from a restored analysis cache, which
   had hidden a finding every local `golangci-lint run` reported. Local and
   CI lint now agree, and the code they both flagged is fixed.
+
+### Fixed
+
+- **Business messages are stored with their text.** Templates,
+  interactive menus, button and list messages, and the replies to them
+  (`interactive_response`, `button_reply`, `list_reply`) used to be stored
+  as `other:<type>` with no text, so `list_messages` showed only an id and
+  `search_messages` could not find them. Their title, body, footer, button
+  labels with the link or number each leads to, list rows, and the option a
+  reply picked are now kept as the message's text, under the kinds
+  `template`, `interactive`, `buttons`, `list`, `interactive_response`,
+  `button_reply` and `list_reply`. A header image, video or document is
+  downloadable with `download_media`. Any message type still without a
+  decoder keeps the readable text it carries instead of being stored empty.
+  Only messages received from now on are decoded; ones already stored
+  stay as they were.
 
 ## [0.4.0] - 2026-12-01
 

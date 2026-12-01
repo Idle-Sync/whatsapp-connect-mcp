@@ -10,6 +10,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/feedback"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/schedule"
 )
 
@@ -22,7 +23,10 @@ func connectTestClient(t *testing.T, configure func(*mcp.Server)) *mcp.ClientSes
 	if err != nil {
 		t.Fatalf("schedule.Load: %v", err)
 	}
-	server := New(&fakeStore{}, nil, &fakeLive{}, nil, &Scheduler{Store: sched}, t.TempDir(), DoctorEnv{})
+	fb := feedback.New(feedback.Options{DataDir: t.TempDir(), Token: func(context.Context) (string, error) {
+		return "", feedback.ErrNoCredentials
+	}})
+	server := New(&fakeStore{}, nil, &fakeLive{}, nil, &Scheduler{Store: sched}, t.TempDir(), DoctorEnv{}, fb)
 	if configure != nil {
 		configure(server)
 	}
@@ -59,8 +63,8 @@ type hints struct {
 
 // wantHints is the annotation every tool must carry. "Local" tools touch
 // only this machine; the rest reach WhatsApp's servers (or, for doctor,
-// GitHub's release API). Changing a row here should mean the tool's
-// behaviour changed.
+// GitHub's release API; for agent_ex_feedback, GitHub's issues). Changing
+// a row here should mean the tool's behaviour changed.
 var wantHints = map[string]hints{
 	// Reads of the local message and schedule stores.
 	"list_chats":           {readOnly: true, idempotent: true},
@@ -90,6 +94,8 @@ var wantHints = map[string]hints{
 	"send_voice_note": {openWorld: true},
 	"create_poll":     {openWorld: true},
 	"schedule_send":   {openWorld: true},
+	// Opens a GitHub issue or comment, after the user's yes.
+	"agent_ex_feedback": {openWorld: true},
 	// Set a state that repeating leaves unchanged.
 	"send_reaction":   {idempotent: true, openWorld: true},
 	"edit_message":    {idempotent: true, openWorld: true},
@@ -158,9 +164,32 @@ func TestEveryParameterHasDescription(t *testing.T) {
 	}
 }
 
+// TestFeedbackDisabledLeavesToolOut: the feedback_disabled setting reaches
+// New as a nil filer, and the tool is then absent, not merely refusing.
+func TestFeedbackDisabledLeavesToolOut(t *testing.T) {
+	server := New(&fakeStore{}, nil, &fakeLive{}, nil, nil, t.TempDir(), DoctorEnv{}, nil)
+	serverT, clientT := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(context.Background(), serverT, nil)
+	if err != nil {
+		t.Fatalf("server.Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = ss.Close() })
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0"}, nil).Connect(context.Background(), clientT, nil)
+	if err != nil {
+		t.Fatalf("client.Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	for _, tool := range listTools(t, cs) {
+		if tool.Name == feedbackToolName {
+			t.Fatal("agent_ex_feedback is listed with feedback turned off")
+		}
+	}
+}
+
 // TestUnpairedServerListsToolsAndRefusesCalls: before pairing, the server
-// still answers tools/list with every tool, every call but doctor returns
-// the pairing error, and the guard lifts as soon as pairing lands.
+// still answers tools/list with every tool, every call but doctor and
+// agent_ex_feedback returns the pairing error, and the guard lifts as soon
+// as pairing lands.
 func TestUnpairedServerListsToolsAndRefusesCalls(t *testing.T) {
 	var paired atomic.Bool
 	cs := connectTestClient(t, func(s *mcp.Server) {
