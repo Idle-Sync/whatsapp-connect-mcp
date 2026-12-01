@@ -902,9 +902,9 @@ func TestDecodeMessageViewOnceUnwraps(t *testing.T) {
 // Types with no dedicated kind must still say what they are: the populated
 // protobuf field's name becomes an "other:<subtype>" hint.
 func TestDecodeMessageOtherCarriesSubtypeHint(t *testing.T) {
-	m := decodeKind(t, &waE2E.Message{ButtonsMessage: &waE2E.ButtonsMessage{}})
-	if m.Kind != "other:buttons" {
-		t.Fatalf("buttons message decoded as kind=%q, want other:buttons", m.Kind)
+	m := decodeKind(t, &waE2E.Message{ProductMessage: &waE2E.ProductMessage{}})
+	if m.Kind != "other:product" {
+		t.Fatalf("product message decoded as kind=%q, want other:product", m.Kind)
 	}
 }
 
@@ -913,10 +913,10 @@ func TestDecodeMessageOtherCarriesSubtypeHint(t *testing.T) {
 func TestDecodeMessageOtherSkipsSenderKeyDistribution(t *testing.T) {
 	m := decodeKind(t, &waE2E.Message{
 		SenderKeyDistributionMessage: &waE2E.SenderKeyDistributionMessage{},
-		ButtonsMessage:               &waE2E.ButtonsMessage{},
+		ProductMessage:               &waE2E.ProductMessage{},
 	})
-	if m.Kind != "other:buttons" {
-		t.Fatalf("kind = %q, want other:buttons (the SKDM blob is transport, not content)", m.Kind)
+	if m.Kind != "other:product" {
+		t.Fatalf("kind = %q, want other:product (the SKDM blob is transport, not content)", m.Kind)
 	}
 }
 

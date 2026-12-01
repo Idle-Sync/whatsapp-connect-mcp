@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Business messages are stored with their text.** Templates,
+  interactive menus, button and list messages, and the replies to them
+  (`interactive_response`, `button_reply`, `list_reply`) used to be stored
+  as `other:<type>` with no text, so `list_messages` showed only an id and
+  `search_messages` could not find them. Their title, body, footer, button
+  labels with the link or number each leads to, list rows, and the option a
+  reply picked are now kept as the message's text, under the kinds
+  `template`, `interactive`, `buttons`, `list`, `interactive_response`,
+  `button_reply` and `list_reply`. A header image, video or document is
+  downloadable with `download_media`. Any message type still without a
+  decoder keeps the readable text it carries instead of being stored empty.
+  Only messages received from now on are decoded; ones already stored
+  stay as they were.
+
 ## [0.4.0] - 2026-12-01
 
 ### Breaking / Behaviour changes
