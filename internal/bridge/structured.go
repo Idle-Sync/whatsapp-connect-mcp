@@ -1,10 +1,12 @@
 package bridge
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
@@ -21,27 +23,35 @@ import (
 // message dwarf a page of results.
 const maxStructuredText = 4000
 
-// lines collects non-empty, de-duplicated lines in order.
-type lines []string
+// lines collects non-empty, de-duplicated lines in order. It stops taking
+// lines once it holds more than maxStructuredText bytes: decoding runs on
+// the event goroutine every other message waits behind, so a message with
+// tens of thousands of rows must cost no more than one that fills the cap.
+type lines struct {
+	items []string
+	seen  map[string]bool
+	size  int
+}
+
+func (l *lines) full() bool { return l.size > maxStructuredText }
 
 func (l *lines) add(parts ...string) {
-next:
 	for _, p := range parts {
 		p = strings.TrimSpace(p)
-		if p == "" {
+		if p == "" || l.seen[p] || l.full() {
 			continue
 		}
-		for _, have := range *l {
-			if have == p {
-				continue next
-			}
+		if l.seen == nil {
+			l.seen = make(map[string]bool)
 		}
-		*l = append(*l, p)
+		l.seen[p] = true
+		l.items = append(l.items, p)
+		l.size += len(p) + 1
 	}
 }
 
-func (l lines) String() string {
-	s := strings.Join(l, "\n")
+func (l *lines) String() string {
+	s := strings.Join(l.items, "\n")
 	if len(s) > maxStructuredText {
 		cut := maxStructuredText
 		for cut > 0 && !utf8RuneStart(s[cut]) {
@@ -110,9 +120,15 @@ func interactiveText(im *waE2E.InteractiveMessage) (text string, header *waE2E.M
 	l.add(h.GetTitle(), h.GetSubtitle(), im.GetBody().GetText(), im.GetFooter().GetText())
 	header = headerMedia(h.GetImageMessage(), h.GetVideoMessage(), h.GetDocumentMessage())
 	for _, b := range im.GetNativeFlowMessage().GetButtons() {
+		if l.full() {
+			break
+		}
 		l.add(nativeFlowButton(b.GetName(), b.GetButtonParamsJSON()))
 	}
 	for _, card := range im.GetCarouselMessage().GetCards() {
+		if l.full() {
+			break
+		}
 		t, ch := interactiveText(card)
 		l.add(t)
 		if header == nil {
@@ -164,21 +180,19 @@ func interactiveResponseText(r *waE2E.InteractiveResponseMessage) string {
 	return l.String()
 }
 
-// compactJSON re-encodes a JSON payload without whitespace, or returns it
-// as given when it is not JSON.
+// compactJSON strips the whitespace from a JSON payload and nothing else:
+// key order, escapes and numbers stay exactly as sent, since an order or
+// booking id in there is what a business keys on and what search should
+// find. Text that is not JSON is returned as given.
 func compactJSON(s string) string {
-	var v any
-	if err := json.Unmarshal([]byte(s), &v); err != nil {
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, []byte(s)); err != nil {
 		return s
 	}
-	out, err := json.Marshal(v)
-	if err != nil {
-		return s
+	if out := buf.String(); out != "{}" && out != "null" {
+		return out
 	}
-	if string(out) == "{}" || string(out) == "null" {
-		return ""
-	}
-	return string(out)
+	return ""
 }
 
 // buttonsText flattens a buttons message: header text, body, footer and
@@ -200,6 +214,9 @@ func listText(lm *waE2E.ListMessage) string {
 	for _, s := range lm.GetSections() {
 		l.add(s.GetTitle())
 		for _, r := range s.GetRows() {
+			if l.full() {
+				return l.String()
+			}
 			row := r.GetTitle()
 			if d := strings.TrimSpace(r.GetDescription()); d != "" {
 				row += " — " + d
@@ -209,6 +226,41 @@ func listText(lm *waE2E.ListMessage) string {
 	}
 	return l.String()
 }
+
+// MediaKind names the attachment a media reference holds, in the kinds
+// message rows use (image, video, video_note, voice, audio, document,
+// sticker), or "" when it holds none. A row's own kind says what the
+// message is, which for a template or interactive message is not what its
+// header attachment is; the saved file's extension follows the
+// attachment.
+func MediaKind(ref []byte) string {
+	var msg waE2E.Message
+	if len(ref) == 0 || proto.Unmarshal(ref, &msg) != nil {
+		return ""
+	}
+	switch {
+	case msg.GetImageMessage() != nil:
+		return "image"
+	case msg.GetVideoMessage() != nil:
+		return "video"
+	case msg.GetPtvMessage() != nil:
+		return "video_note"
+	case msg.GetAudioMessage() != nil:
+		if msg.GetAudioMessage().GetPTT() {
+			return "voice"
+		}
+		return "audio"
+	case msg.GetDocumentMessage() != nil:
+		return "document"
+	case msg.GetStickerMessage() != nil:
+		return "sticker"
+	}
+	return ""
+}
+
+// MediaKind is the package function of that name, as a method so the MCP
+// tools reach it through their Live interface.
+func (b *Bridge) MediaKind(ref []byte) string { return MediaKind(ref) }
 
 // headerMedia wraps a structured message's header attachment in a message
 // of its own, the shape downloadMessage dispatches on, so download_media
@@ -244,10 +296,13 @@ func readableText(msg protoreflect.Message) string {
 	var l lines
 	var walk func(m protoreflect.Message, depth int)
 	walk = func(m protoreflect.Message, depth int) {
-		if depth > 6 {
+		if depth > 6 || l.full() {
 			return
 		}
 		m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+			if l.full() {
+				return false
+			}
 			name := string(fd.Name())
 			if name == "contextInfo" {
 				return true
@@ -259,7 +314,7 @@ func readableText(msg protoreflect.Message) string {
 				}
 			case fd.Kind() == protoreflect.MessageKind && fd.IsList():
 				list := v.List()
-				for i := range list.Len() {
+				for i := 0; i < list.Len() && !l.full(); i++ {
 					walk(list.Get(i).Message(), depth+1)
 				}
 			case fd.Kind() == protoreflect.MessageKind && !fd.IsMap():

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/bridge"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/config"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/medianame"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/store"
@@ -312,6 +313,11 @@ func (h *Handler) handleMedia(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid chat"})
 		return
+	}
+	// The extension follows the attachment, not the row: a template's
+	// header image is an image even though the row's kind is "template".
+	if k := bridge.MediaKind(ref); k != "" {
+		kind = k
 	}
 	name, err := medianame.SavedFilename(id, kind, senderFilename)
 	if err != nil {

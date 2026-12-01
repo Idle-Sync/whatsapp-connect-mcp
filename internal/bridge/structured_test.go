@@ -1,8 +1,10 @@
 package bridge
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"go.mau.fi/whatsmeow/proto/waE2E"
@@ -169,5 +171,58 @@ func TestStructuredTextIsBounded(t *testing.T) {
 	m := decodeKind(t, &waE2E.Message{ListMessage: &waE2E.ListMessage{Sections: []*waE2E.ListMessage_Section{{Rows: rows}}}})
 	if len(m.Text) > maxStructuredText+len("…") || !strings.HasSuffix(m.Text, "…") || !utf8.ValidString(m.Text) {
 		t.Fatalf("text not bounded cleanly: len %d", len(m.Text))
+	}
+}
+
+// TestHugeListDecodesQuickly: decoding runs on the goroutine every other
+// event waits behind, so a list with tens of thousands of rows must stop
+// at the text cap instead of costing time per row squared.
+func TestHugeListDecodesQuickly(t *testing.T) {
+	rows := make([]*waE2E.ListMessage_Row, 60000)
+	for i := range rows {
+		rows[i] = &waE2E.ListMessage_Row{Title: proto.String(fmt.Sprintf("row %d", i))}
+	}
+	start := time.Now()
+	m := decodeKind(t, &waE2E.Message{ListMessage: &waE2E.ListMessage{Sections: []*waE2E.ListMessage_Section{{Rows: rows}}}})
+	if d := time.Since(start); d > 200*time.Millisecond {
+		t.Fatalf("decoding took %v", d)
+	}
+	if len(m.Text) > maxStructuredText+len("…") {
+		t.Fatalf("text is %d bytes", len(m.Text))
+	}
+}
+
+func TestCompactJSONKeepsWhatWasSent(t *testing.T) {
+	in := `{ "z": 1, "desc": "A & B <x>", "id": 12345678901234567890 }`
+	if got := compactJSON(in); got != `{"z":1,"desc":"A & B <x>","id":12345678901234567890}` {
+		t.Fatalf("got %s", got)
+	}
+	if compactJSON(" {} ") != "" || compactJSON("not json") != "not json" {
+		t.Fatal("empty or non-JSON params handled wrongly")
+	}
+}
+
+func TestMediaKind(t *testing.T) {
+	ref := func(m *waE2E.Message) []byte {
+		b, err := proto.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for want, msg := range map[string]*waE2E.Message{
+		"image":    {ImageMessage: &waE2E.ImageMessage{}},
+		"video":    {VideoMessage: &waE2E.VideoMessage{}},
+		"document": {DocumentMessage: &waE2E.DocumentMessage{}},
+		"voice":    {AudioMessage: &waE2E.AudioMessage{PTT: proto.Bool(true)}},
+		"audio":    {AudioMessage: &waE2E.AudioMessage{}},
+		"":         {Conversation: proto.String("hi")},
+	} {
+		if got := MediaKind(ref(msg)); got != want {
+			t.Errorf("MediaKind = %q, want %q", got, want)
+		}
+	}
+	if MediaKind([]byte{0xff, 0xff}) != "" || MediaKind(nil) != "" {
+		t.Error("garbage or empty ref named an attachment")
 	}
 }

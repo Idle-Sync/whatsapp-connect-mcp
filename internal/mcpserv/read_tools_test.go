@@ -237,6 +237,8 @@ func (f *fakeLive) Blocklist(_ context.Context) ([]string, error) {
 	return f.blocklist, f.blocklistErr
 }
 
+func (f *fakeLive) MediaKind([]byte) string { return "" }
+
 func (f *fakeLive) DownloadMedia(_ context.Context, _ []byte, destDir, filename string) (string, error) {
 	f.downloadDestDir = destDir
 	f.downloadFilename = filename
@@ -1267,5 +1269,12 @@ func TestListMessagesRendersTimestampsInRequestedTZ(t *testing.T) {
 	}
 	if !strings.Contains(resultText(t, result), "2026-08-18T18:04:56+05:30") {
 		t.Fatalf("rows = %q, want the timestamp rendered in IST", resultText(t, result))
+	}
+}
+
+// A template's header image is saved as an image, not by the row's kind.
+func TestAttachmentKindPrefersTheReference(t *testing.T) {
+	if attachmentKind("image", "template") != "image" || attachmentKind("", "document") != "document" {
+		t.Fatal("attachmentKind")
 	}
 }
