@@ -145,6 +145,22 @@ func (s *scopedStore) SearchContacts(query string, limit int) ([]store.ContactRo
 	return out, nil
 }
 
+// KnownNames keeps only the names of chats and contacts inside the scope,
+// for the same reason as SearchContacts.
+func (s *scopedStore) KnownNames() ([]store.KnownName, error) {
+	names, err := s.Store.KnownNames()
+	if err != nil || !s.scope.Active() {
+		return names, err
+	}
+	out := names[:0]
+	for _, n := range names {
+		if s.scope.Readable(n.JID) {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
 func (s *scopedStore) LastInteraction(jid string) (store.MessageRow, bool, error) {
 	if err := s.allow(jid); err != nil {
 		return store.MessageRow{}, false, err

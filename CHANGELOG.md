@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`agent_ex_feedback` drafts take the same time however long the report
+  is.** Names are matched against one read of every chat and contact name
+  in the readable-chat scope, instead of two database scans per word. A
+  contact's push name and business name are now redacted too, not only
+  the name shown for them. If the names cannot be read, the draft fails
+  instead of going out with names unchecked.
+
 ## [0.4.1] - 2026-12-02
 
 ### Added

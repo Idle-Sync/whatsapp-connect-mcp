@@ -10,7 +10,6 @@ import (
 
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/doctor"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/feedback"
-	"github.com/idle-sync/whatsapp-connect-mcp/internal/store"
 )
 
 // feedbackToolName is the tool registerFeedbackTool adds. It is exempt
@@ -95,7 +94,10 @@ func (d *feedbackDeps) agentExFeedback(ctx context.Context, _ *mcp.CallToolReque
 		return textResult("filed: " + link), nil, nil
 	}
 
-	chats, people := d.knownNames(in.Title, in.WhatHappened, in.Expected, in.ErrorText)
+	chats, people, err := d.knownNames(in.Title, in.WhatHappened, in.Expected, in.ErrorText)
+	if err != nil {
+		return nil, nil, err
+	}
 	local := feedback.Local{Names: chats, People: people, Doctor: d.doctor(ctx)}
 	draft, err := d.fb.Draft(ctx, r, local)
 	if err != nil {
@@ -104,26 +106,54 @@ func (d *feedbackDeps) agentExFeedback(ctx context.Context, _ *mcp.CallToolReque
 	return textResult(renderFeedbackDraft(draft)), nil, nil
 }
 
-// knownNames looks up the words of a report as chat and contact names and
-// returns the names found: chat names, and contact names (which the
-// redactor also takes out by each part). Every word is looked up: the
-// report fields are length-limited, so the lookups are bounded too. A
-// lookup error drops that word's names rather than failing the report;
-// the user still reads the preview.
-func (d *feedbackDeps) knownNames(texts ...string) (chats, people []string) {
+// knownNames returns the chat names and contact names (which the
+// redactor also takes out by each part) of every chat or contact that has
+// a name sharing a word with the report. All of a JID's names go back
+// once any one of them matches: a contact found by a business name that
+// shares a word with the report is also named by a full name whose parts
+// are too short to match on, and that one must go too. It reads every
+// name in scope once, so a draft costs the same however long it is. A
+// store error fails the draft: a report posted publicly must not go out
+// with its names unchecked.
+func (d *feedbackDeps) knownNames(texts ...string) (chats, people []string, err error) {
+	words := map[string]bool{}
 	for _, w := range feedback.NameCandidates(texts...) {
-		if rows, err := d.st.Chats(w, true, store.MaxLimit); err == nil {
-			for _, c := range rows {
-				chats = append(chats, c.Name)
-			}
-		}
-		if rows, err := d.st.SearchContacts(w, store.MaxLimit); err == nil {
-			for _, c := range rows {
-				people = append(people, c.Name)
-			}
+		words[strings.ToLower(w)] = true
+	}
+	if len(words) == 0 {
+		return nil, nil, nil
+	}
+	names, err := d.st.KnownNames()
+	if err != nil {
+		return nil, nil, fmt.Errorf("could not read chat and contact names to redact from the report: %w", err)
+	}
+	matched := map[string]bool{}
+	for _, n := range names {
+		if sharesWord(n.Name, words) {
+			matched[n.JID] = true
 		}
 	}
-	return chats, people
+	for _, n := range names {
+		switch {
+		case !matched[n.JID]:
+		case n.Contact:
+			people = append(people, n.Name)
+		default:
+			chats = append(chats, n.Name)
+		}
+	}
+	return chats, people, nil
+}
+
+// sharesWord reports whether any word of name, as NameCandidates splits
+// words, is in words.
+func sharesWord(name string, words map[string]bool) bool {
+	for _, w := range feedback.NameCandidates(name) {
+		if words[strings.ToLower(w)] {
+			return true
+		}
+	}
+	return false
 }
 
 // summarizeFindings is doctor's findings as a report carries them: the

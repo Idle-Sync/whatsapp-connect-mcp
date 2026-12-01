@@ -206,3 +206,18 @@ func TestScopeInactivePassesThrough(t *testing.T) {
 		t.Errorf("Chat error = %v, want nil", err)
 	}
 }
+
+// KnownNames, like SearchContacts, hides names whose chat is out of scope.
+func TestScopeFiltersKnownNames(t *testing.T) {
+	s := scoped(t, &fakeStore{
+		chatsRet:          []store.ChatRow{{JID: allowed, Name: "Kept Chat"}, {JID: denied, Name: "Hidden Chat"}},
+		searchContactsRet: []store.ContactRow{{JID: allowed, Name: "Kept Person"}, {JID: denied, Name: "Hidden Person"}},
+	}, allowed)
+	names, err := s.KnownNames()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) != 2 || names[0].Name != "Kept Chat" || names[1].Name != "Kept Person" {
+		t.Fatalf("names = %+v", names)
+	}
+}

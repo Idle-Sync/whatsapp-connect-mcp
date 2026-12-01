@@ -40,6 +40,7 @@ type sendFakeStore struct {
 }
 
 func (f *sendFakeStore) Chats(string, bool, int) ([]store.ChatRow, error) { return nil, nil }
+func (f *sendFakeStore) KnownNames() ([]store.KnownName, error)           { return nil, nil }
 
 func (f *sendFakeStore) Chat(jid string) (store.ChatRow, bool, error) {
 	if f.chatErr != nil {

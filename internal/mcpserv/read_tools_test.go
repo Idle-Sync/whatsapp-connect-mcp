@@ -120,6 +120,17 @@ func (f *fakeStore) SearchContacts(_ string, limit int) ([]store.ContactRow, err
 	return f.searchContactsRet, f.searchContactsErr
 }
 
+func (f *fakeStore) KnownNames() ([]store.KnownName, error) {
+	var out []store.KnownName
+	for _, c := range f.chatsRet {
+		out = append(out, store.KnownName{JID: c.JID, Name: c.Name})
+	}
+	for _, c := range f.searchContactsRet {
+		out = append(out, store.KnownName{JID: c.JID, Name: c.Name, Contact: true})
+	}
+	return out, f.searchContactsErr
+}
+
 func (f *fakeStore) LastInteraction(_ string) (store.MessageRow, bool, error) {
 	return f.lastInteractionRet, f.lastInteractionOK, f.lastInteractionErr
 }
