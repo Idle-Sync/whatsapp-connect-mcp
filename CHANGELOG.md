@@ -28,12 +28,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   removes the tool, and `doctor` reports which of these states applies.
   Like `doctor`, it works before pairing.
 
-### Changed
-
-- CI lints from scratch instead of from a restored analysis cache, which
-  had hidden a finding every local `golangci-lint run` reported. Local and
-  CI lint now agree, and the code they both flagged is fixed.
-
 ### Fixed
 
 - **Business messages are stored with their text.** Templates,

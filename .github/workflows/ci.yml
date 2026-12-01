@@ -16,13 +16,14 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      # The release binary of golangci-lint is built with -trimpath, so it
+      # finds the standard library only through GOROOT in its environment,
+      # which setup-go does not export. Without it revive cannot type-check
+      # and silently skips its type-based rules, such as time-naming (#34).
+      - run: echo "GOROOT=$(go env GOROOT)" >> "$GITHUB_ENV"
       - uses: golangci/golangci-lint-action@v8
         with:
           version: v2.12.2
-          # A restored analysis cache hid a revive finding that every clean
-          # run reports (#34). Lint from scratch so CI says what a local
-          # `golangci-lint run` says.
-          skip-cache: true
 
   test:
     runs-on: ubuntu-latest
