@@ -1190,3 +1190,62 @@ func TestChatNameResolvesThroughContacts(t *testing.T) {
 		t.Fatalf("Chat() = %+v ok=%v err=%v, want stored name to win", one, ok, err)
 	}
 }
+
+func TestKnownNamesListsChatsAndEveryContactName(t *testing.T) {
+	s := newTestStore(t)
+	f := seedFixture(t, s)
+
+	names, err := s.KnownNames()
+	if err != nil {
+		t.Fatalf("KnownNames: %v", err)
+	}
+	got := map[KnownName]bool{}
+	for _, n := range names {
+		got[n] = true
+	}
+	for _, want := range []KnownName{
+		{JID: f.chat1, Name: "Alice"},
+		{JID: f.chat2, Name: "Project Group"},
+		{JID: f.chat3, Name: "Bob Archived"}, // archived chats too
+		{JID: f.contactA, Name: "Alice Full", Contact: true},
+		{JID: f.contactA, Name: "Alice Push", Contact: true}, // not only the display name
+		{JID: f.contactB, Name: "Bobby Push", Contact: true},
+	} {
+		if !got[want] {
+			t.Errorf("missing %+v in %+v", want, names)
+		}
+	}
+	if len(names) != 6 {
+		t.Errorf("len = %d, want 6 (no empty names): %+v", len(names), names)
+	}
+}
+
+// TestKnownNamesListsContactNamesUnderLIDChat: a lid-addressed chat with
+// no stored name carries the names of the contact lid_map pairs it with,
+// so a scope that allows only the @lid chat still has them.
+func TestKnownNamesListsContactNamesUnderLIDChat(t *testing.T) {
+	s := newTestStore(t)
+	const lid, pn = "9999@lid", "15557654321@s.whatsapp.net"
+	if err := s.UpsertChat(lid, "", false, 100); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertContact(pn, "+15557654321", "", "Priya Shah", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.conn().Exec(`INSERT INTO lid_map(lid, pn) VALUES (?, ?)`, lid, pn); err != nil {
+		t.Fatal(err)
+	}
+	names, err := s.KnownNames()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, n := range names {
+		if n.JID == lid && n.Name == "Priya Shah" && n.Contact {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("no Priya Shah under %s in %+v", lid, names)
+	}
+}

@@ -53,6 +53,7 @@ type Store interface {
 	SearchMessages(query, chatJID string, limit int) ([]store.MessageRow, error)
 	MessageContext(chatJID, id string, before, after int) ([]store.MessageRow, error)
 	SearchContacts(query string, limit int) ([]store.ContactRow, error)
+	KnownNames() ([]store.KnownName, error)
 	LastInteraction(jid string) (store.MessageRow, bool, error)
 	OldestMessage(chatJID string) (store.MessageRow, bool, error)
 	CountMessagesOlderThan(chatJID string, ts int64) (int, error)

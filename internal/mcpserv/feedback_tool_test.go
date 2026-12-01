@@ -3,6 +3,7 @@ package mcpserv
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -174,26 +175,11 @@ func TestFeedbackWorksUnpaired(t *testing.T) {
 	}
 }
 
-// wordStore answers a contact search only for the one word that is part
-// of a contact's name, as the real store's LIKE match does.
-type wordStore struct {
-	fakeStore
-	name string
-}
-
-func (s *wordStore) SearchContacts(query string, _ int) ([]store.ContactRow, error) {
-	for _, part := range strings.Fields(s.name) {
-		if strings.EqualFold(part, query) {
-			return []store.ContactRow{{JID: "1@s.whatsapp.net", Name: s.name}}, nil
-		}
-	}
-	return nil, nil
-}
-
 // TestAgentExFeedbackRedactsLateName: a name after many other words in a
 // report of ordinary length is still looked up and redacted.
 func TestAgentExFeedbackRedactsLateName(t *testing.T) {
-	d, _ := newFeedbackDeps(t, &wordStore{name: "Priya"}, func(context.Context) (string, error) { return "tok", nil })
+	st := &fakeStore{searchContactsRet: []store.ContactRow{{JID: "1@s.whatsapp.net", Name: "Priya"}}}
+	d, _ := newFeedbackDeps(t, st, func(context.Context) (string, error) { return "tok", nil })
 	var words []string
 	for i := range 120 {
 		words = append(words, "word"+strings.Repeat(string(rune('a'+i%26)), 1+i/26))
@@ -206,5 +192,62 @@ func TestAgentExFeedbackRedactsLateName(t *testing.T) {
 	text := callFeedback(t, d, in)
 	if strings.Contains(text, "Priya") || !strings.Contains(text, "Then [name] asked") {
 		t.Fatalf("late contact name not redacted:\n%s", text)
+	}
+}
+
+// TestKnownNamesMatchesReportWords: only names sharing a word with the
+// report come back, chats and contacts apart, matched without regard to
+// case.
+func TestKnownNamesMatchesReportWords(t *testing.T) {
+	st := &fakeStore{
+		chatsRet: []store.ChatRow{{JID: "g1@g.us", Name: "Family Group"}, {JID: "g2@g.us", Name: "Work Chat"}},
+		searchContactsRet: []store.ContactRow{
+			{JID: "1@s.whatsapp.net", Name: "Priya Shah"}, {JID: "2@s.whatsapp.net", Name: "Zed Other"},
+		},
+	}
+	d := &feedbackDeps{st: st}
+	chats, people, err := d.knownNames("asked PRIYA about the family", "")
+	if err != nil || strings.Join(chats, ",") != "Family Group" || strings.Join(people, ",") != "Priya Shah" {
+		t.Fatalf("chats %v, people %v, err %v", chats, people, err)
+	}
+	st.searchContactsErr = errors.New("store down")
+	if _, _, err := d.knownNames("Priya"); err == nil {
+		t.Fatal("a store error did not fail the lookup")
+	}
+}
+
+// TestKnownNamesKeepsEveryNameOfAMatchedJID: a contact found through one
+// name brings all its names, including one too short to match on.
+func TestKnownNamesKeepsEveryNameOfAMatchedJID(t *testing.T) {
+	st := &namesStore{names: []store.KnownName{
+		{JID: "1@s.whatsapp.net", Name: "Wu Li", Contact: true},
+		{JID: "1@s.whatsapp.net", Name: "Wu Li Tech", Contact: true},
+		{JID: "2@s.whatsapp.net", Name: "Other Tech", Contact: true},
+		{JID: "3@s.whatsapp.net", Name: "Unrelated", Contact: true},
+	}}
+	d := &feedbackDeps{st: st}
+	_, people, err := d.knownNames("Wu Li sent a file from Tech")
+	if err != nil || strings.Join(people, ",") != "Wu Li,Wu Li Tech,Other Tech" {
+		t.Fatalf("people %v, err %v", people, err)
+	}
+}
+
+// namesStore returns a fixed KnownNames list.
+type namesStore struct {
+	fakeStore
+	names []store.KnownName
+}
+
+func (s *namesStore) KnownNames() ([]store.KnownName, error) { return s.names, nil }
+
+// TestAgentExFeedbackFailsWithoutNames: when the names cannot be read the
+// draft fails rather than going out unchecked.
+func TestAgentExFeedbackFailsWithoutNames(t *testing.T) {
+	d, _ := newFeedbackDeps(t, &fakeStore{searchContactsErr: errors.New("store down")}, func(context.Context) (string, error) { return "tok", nil })
+	_, _, err := d.agentExFeedback(context.Background(), nil, feedbackInput{
+		Kind: "bug", Title: "list_messages drops messages", WhatHappened: "Priya asked.", Expected: "All.",
+	})
+	if err == nil {
+		t.Fatal("draft succeeded with names unreadable")
 	}
 }
