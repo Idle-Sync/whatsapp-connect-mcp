@@ -34,8 +34,11 @@ var (
 	// cannot be part of a word or a path, so the "/" in "and/or" is left
 	// alone while a path in backticks, after a comma or straight after a
 	// colon is caught. The one thing after a colon that is not a path is
-	// a URL's "//", which isUnixPath lets through.
-	unixPathPattern    = regexp.MustCompile("(^|[^\\w/.~-])((?:~|/)[^\\s\"'`()\\[\\]<>,;]*/[^\\s\"'`()\\[\\]<>,;]*)")
+	// a web URL's "//", which replacePaths lets through; file URLs are
+	// taken out whole by fileURLPattern first. Commas and semicolons may
+	// sit inside a path; one that ends it is punctuation and is kept.
+	unixPathPattern    = regexp.MustCompile("(^|[^\\w/.~-])((?:~|/)[^\\s\"'`()\\[\\]<>]*/[^\\s\"'`()\\[\\]<>]*)")
+	fileURLPattern     = regexp.MustCompile("(?i)\\bfile:/[^\\s\"'`<>]*")
 	windowsPathPattern = regexp.MustCompile("\\b[A-Za-z]:[\\\\/][^\\s\"'`<>]*")
 	// Phone numbers: a run of digits with the separators people write
 	// them with. Whether a match is a phone number is decided by
@@ -121,6 +124,7 @@ func (r *redactor) text(s string) string {
 	})
 	// Windows paths first: "C:/Users/x" also has the shape of a Unix path
 	// after a colon, which would leave the drive letter behind.
+	s = r.replace(fileURLPattern, s, placeholderPath)
 	s = r.replace(windowsPathPattern, s, placeholderPath)
 	s = r.replacePaths(s)
 	s = phoneCandidatePattern.ReplaceAllStringFunc(s, r.phone)
@@ -180,8 +184,10 @@ func (r *redactor) replacePaths(s string) string {
 		if sub[1] == ":" && strings.HasPrefix(sub[2], "//") {
 			return m
 		}
+		path := sub[2]
+		trail := path[len(strings.TrimRight(path, ",;.:")):]
 		r.count++
-		return sub[1] + placeholderPath
+		return sub[1] + placeholderPath + trail
 	})
 }
 
