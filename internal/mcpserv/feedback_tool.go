@@ -18,10 +18,6 @@ import (
 // worth reporting.
 const feedbackToolName = "agent_ex_feedback"
 
-// maxNameLookups bounds how many words of a report are looked up as chat
-// and contact names for redaction: two indexed queries per word.
-const maxNameLookups = 60
-
 type feedbackDeps struct {
 	st Store
 	fb *feedback.Filer
@@ -30,8 +26,12 @@ type feedbackDeps struct {
 }
 
 // registerFeedbackTool adds agent_ex_feedback against fb. st is the
-// scoped store, so the names redacted are the ones an agent could have
-// read; a name outside the scope is one it cannot know from here.
+// scoped store, so only names inside the readable-chat scope are looked up
+// and redacted. A name the user typed into the conversation from outside
+// the scope is not caught; the preview is the check for those, as the
+// README says. Looking names up in the unscoped store instead would let
+// an agent probe the address book one draft at a time, since [name] in a
+// draft tells it a word is a contact.
 func registerFeedbackTool(server *mcp.Server, st Store, fb *feedback.Filer, doc DoctorEnv) {
 	d := &feedbackDeps{st: st, fb: fb, doctor: func(ctx context.Context) string {
 		return summarizeFindings(runDoctor(ctx, st, doc))
@@ -106,10 +106,12 @@ func (d *feedbackDeps) agentExFeedback(ctx context.Context, _ *mcp.CallToolReque
 
 // knownNames looks up the words of a report as chat and contact names and
 // returns the names found: chat names, and contact names (which the
-// redactor also takes out by each part). A lookup error drops that word's
-// names rather than failing the report; the user still reads the preview.
+// redactor also takes out by each part). Every word is looked up: the
+// report fields are length-limited, so the lookups are bounded too. A
+// lookup error drops that word's names rather than failing the report;
+// the user still reads the preview.
 func (d *feedbackDeps) knownNames(texts ...string) (chats, people []string) {
-	for _, w := range feedback.NameCandidates(maxNameLookups, texts...) {
+	for _, w := range feedback.NameCandidates(texts...) {
 		if rows, err := d.st.Chats(w, true, store.MaxLimit); err == nil {
 			for _, c := range rows {
 				chats = append(chats, c.Name)

@@ -223,6 +223,9 @@ can write it up instead of only telling you in chat:
   text, chat or contact names, JIDs, phone numbers, media, file paths or
   tokens, and it replaces any of those it recognises in what the agent wrote
   with placeholders such as `[jid]` or `[name]` before you see the draft.
+  Names are recognised only inside the readable-chat scope: with "self
+  only" or "nothing", a chat or contact name you mentioned to the agent is
+  not caught, so read the draft before you say yes.
 - **It posts as you,** through the GitHub CLI's login (`gh auth login`), or
   a token you put in `config.json` as `feedback_github_token`. With
   neither, you get the draft and a prefilled link to file it yourself.

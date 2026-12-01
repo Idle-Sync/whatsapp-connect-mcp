@@ -15,6 +15,12 @@ import (
 // would reset every time one did.
 const logFileName = "feedback.json"
 
+// lockFileName is the file whose OS lock serialises the read-check-write
+// of the log across processes. Every stdio client session runs its own
+// serve against the same data directory, so the in-process mutex alone
+// would let two sessions both read N posts and both write N+1.
+const lockFileName = "feedback.lock"
+
 // limitWindow is the rolling window the daily limit counts over.
 const limitWindow = 24 * time.Hour
 
@@ -26,6 +32,23 @@ const DefaultDailyLimit = 3
 // postLog is the on-disk record: the Unix times of recent posts.
 type postLog struct {
 	Posted []int64 `json:"posted"`
+}
+
+// lockLog takes the data directory's feedback lock, waiting for another
+// process that holds it, and returns the function that releases it.
+func lockLog(dir string) (func(), error) {
+	f, err := os.OpenFile(filepath.Join(dir, lockFileName), os.O_CREATE|os.O_RDWR, 0o600) // #nosec G304 -- path is the data directory plus a constant name
+	if err != nil {
+		return nil, fmt.Errorf("open feedback lock: %w", err)
+	}
+	if err := lockFile(f); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("take feedback lock: %w", err)
+	}
+	return func() {
+		_ = unlockFile(f)
+		_ = f.Close()
+	}, nil
 }
 
 // recentPosts reads the log and returns the posts inside the window

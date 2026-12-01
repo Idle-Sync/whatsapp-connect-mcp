@@ -173,3 +173,38 @@ func TestFeedbackWorksUnpaired(t *testing.T) {
 		t.Fatalf("agent_ex_feedback refused while unpaired: %v", res.Content[0].(*mcp.TextContent).Text)
 	}
 }
+
+// wordStore answers a contact search only for the one word that is part
+// of a contact's name, as the real store's LIKE match does.
+type wordStore struct {
+	fakeStore
+	name string
+}
+
+func (s *wordStore) SearchContacts(query string, _ int) ([]store.ContactRow, error) {
+	for _, part := range strings.Fields(s.name) {
+		if strings.EqualFold(part, query) {
+			return []store.ContactRow{{JID: "1@s.whatsapp.net", Name: s.name}}, nil
+		}
+	}
+	return nil, nil
+}
+
+// TestAgentExFeedbackRedactsLateName: a name after many other words in a
+// report of ordinary length is still looked up and redacted.
+func TestAgentExFeedbackRedactsLateName(t *testing.T) {
+	d, _ := newFeedbackDeps(t, &wordStore{name: "Priya"}, func(context.Context) (string, error) { return "tok", nil })
+	var words []string
+	for i := range 120 {
+		words = append(words, "word"+strings.Repeat(string(rune('a'+i%26)), 1+i/26))
+	}
+	in := feedbackInput{
+		Kind: "bug", Title: "list_messages drops messages",
+		WhatHappened: strings.Join(words, " ") + ". Then Priya asked again.",
+		Expected:     "Every message.",
+	}
+	text := callFeedback(t, d, in)
+	if strings.Contains(text, "Priya") || !strings.Contains(text, "Then [name] asked") {
+		t.Fatalf("late contact name not redacted:\n%s", text)
+	}
+}

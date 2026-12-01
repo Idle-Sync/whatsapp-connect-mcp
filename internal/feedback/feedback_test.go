@@ -440,3 +440,32 @@ func TestResolveTokenPrefersConfigured(t *testing.T) {
 		t.Fatalf("no gh on PATH: err = %v, want ErrNoCredentials", err)
 	}
 }
+
+// TestCountHoldsLimitAcrossFilers: two filers on one data directory, as
+// two serve processes would be, never post more than the limit between
+// them.
+func TestCountHoldsLimitAcrossFilers(t *testing.T) {
+	dir := t.TempDir()
+	newFiler := func() *Filer {
+		return New(Options{DataDir: dir, DailyLimit: 3, Now: time.Now})
+	}
+	filers := []*Filer{newFiler(), newFiler()}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	ok := 0
+	for i := range 10 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if filers[i%2].count() == nil {
+				mu.Lock()
+				ok++
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	if ok != 3 {
+		t.Fatalf("%d posts counted, want 3", ok)
+	}
+}

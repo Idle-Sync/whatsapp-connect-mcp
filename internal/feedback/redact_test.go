@@ -79,11 +79,11 @@ func TestRedactNames(t *testing.T) {
 }
 
 func TestNameCandidates(t *testing.T) {
-	got := NameCandidates(3, "Ann and ann went", "to Bob's 12 place")
-	if strings.Join(got, ",") != "Ann,and,went" {
+	got := NameCandidates("Ann and ann went", "to Bob's 12 place")
+	if strings.Join(got, ",") != "Ann,and,went,Bob,place" {
 		t.Fatalf("got %v", got)
 	}
-	got = NameCandidates(10, "Ann and ann", "Bob's")
+	got = NameCandidates("Ann and ann", "Bob's")
 	if strings.Join(got, ",") != "Ann,and,Bob" {
 		t.Fatalf("got %v", got)
 	}

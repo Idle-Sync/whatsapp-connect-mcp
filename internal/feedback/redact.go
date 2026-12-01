@@ -227,10 +227,12 @@ func wordBoundary(s string, start, end int) bool {
 }
 
 // NameCandidates returns the distinct words in texts worth looking up as
-// chat or contact names: letters only, at least minNameLen long, at most
-// limit of them. A caller looks each one up and passes the names found
-// back in as Local.Names and Local.People.
-func NameCandidates(limit int, texts ...string) []string {
+// chat or contact names: letters only, at least minNameLen long. There is
+// no cap: a name dropped here would be posted as written, and the
+// validated fields already bound how many words there can be. A caller
+// looks each one up and passes the names found back in as Local.Names and
+// Local.People.
+func NameCandidates(texts ...string) []string {
 	seen := make(map[string]bool)
 	var out []string
 	for _, t := range texts {
@@ -241,9 +243,6 @@ func NameCandidates(limit int, texts ...string) []string {
 			}
 			seen[key] = true
 			out = append(out, w)
-			if len(out) == limit {
-				return out
-			}
 		}
 	}
 	return out

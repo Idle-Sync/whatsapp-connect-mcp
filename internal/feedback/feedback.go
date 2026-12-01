@@ -253,15 +253,7 @@ func (f *Filer) Commit(ctx context.Context, r Report, token string) (string, err
 	if err != nil {
 		return "", err
 	}
-	now := f.opts.Now()
-	posted, err := recentPosts(f.opts.DataDir, now)
-	if err != nil {
-		return "", err
-	}
-	if len(posted) >= f.opts.DailyLimit {
-		return "", limitError(posted, f.opts.DailyLimit)
-	}
-	if err := writePosts(f.opts.DataDir, append(posted, now.Unix())); err != nil {
+	if err := f.count(); err != nil {
 		return "", err
 	}
 	f.discard(token) // claimed: one post per approval
@@ -270,6 +262,27 @@ func (f *Filer) Commit(ctx context.Context, r Report, token string) (string, err
 		return f.gh.comment(ctx, ghToken, p.commentOn, p.body)
 	}
 	return f.gh.create(ctx, ghToken, p.title, p.body)
+}
+
+// count records one post in the log, or fails with limitError when the
+// daily limit is used up. It holds the log's file lock from the read to
+// the write, so sessions in other processes cannot both take the last
+// slot.
+func (f *Filer) count() error {
+	unlock, err := lockLog(f.opts.DataDir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	now := f.opts.Now()
+	posted, err := recentPosts(f.opts.DataDir, now)
+	if err != nil {
+		return err
+	}
+	if len(posted) >= f.opts.DailyLimit {
+		return limitError(posted, f.opts.DailyLimit)
+	}
+	return writePosts(f.opts.DataDir, append(posted, now.Unix()))
 }
 
 // Cancel discards a pending draft. It reports whether one was discarded;
