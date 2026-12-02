@@ -96,23 +96,25 @@ func (d *feedbackDeps) agentExFeedback(ctx context.Context, _ *mcp.CallToolReque
 	}
 
 	// While stored reads are locked (no confirmed WhatsApp connection,
-	// which is when a report is most needed) the names cannot be read, so
-	// the draft goes ahead without them and says so: the user's reading of
-	// the preview is then the only name check.
-	note := ""
+	// which is when a report is most needed) the names cannot be read. The
+	// draft still comes back, but fails closed: nothing is searched or
+	// posted from here, and the user files it by hand after reading it.
+	local := feedback.Local{Doctor: d.doctor(ctx)}
 	chats, people, err := d.knownNames(in.Title, in.WhatHappened, in.Expected, in.ErrorText)
-	if errors.Is(err, store.ErrLocked) {
-		note = "NOTE: stored chat and contact names are locked until WhatsApp confirms this device " +
-			"is linked, so none were redacted. Ask the user to check the draft for names before saying yes.\n\n"
-	} else if err != nil {
+	switch {
+	case errors.Is(err, store.ErrLocked):
+		local.NamesUnchecked = "chat and contact names are locked until WhatsApp confirms this device " +
+			"is linked, so none could be redacted; read the draft for names, then file it by hand"
+	case err != nil:
 		return nil, nil, err
+	default:
+		local.Names, local.People = chats, people
 	}
-	local := feedback.Local{Names: chats, People: people, Doctor: d.doctor(ctx)}
 	draft, err := d.fb.Draft(ctx, r, local)
 	if err != nil {
 		return nil, nil, err
 	}
-	return textResult(note + renderFeedbackDraft(draft)), nil, nil
+	return textResult(renderFeedbackDraft(draft)), nil, nil
 }
 
 // knownNames returns the chat names and contact names (which the
