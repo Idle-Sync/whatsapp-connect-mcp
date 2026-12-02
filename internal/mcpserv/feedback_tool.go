@@ -10,6 +10,7 @@ import (
 
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/doctor"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/feedback"
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/store"
 )
 
 // feedbackToolName is the tool registerFeedbackTool adds. It is exempt
@@ -94,8 +95,16 @@ func (d *feedbackDeps) agentExFeedback(ctx context.Context, _ *mcp.CallToolReque
 		return textResult("filed: " + link), nil, nil
 	}
 
+	// While stored reads are locked (no confirmed WhatsApp connection,
+	// which is when a report is most needed) the names cannot be read, so
+	// the draft goes ahead without them and says so: the user's reading of
+	// the preview is then the only name check.
+	note := ""
 	chats, people, err := d.knownNames(in.Title, in.WhatHappened, in.Expected, in.ErrorText)
-	if err != nil {
+	if errors.Is(err, store.ErrLocked) {
+		note = "NOTE: stored chat and contact names are locked until WhatsApp confirms this device " +
+			"is linked, so none were redacted. Ask the user to check the draft for names before saying yes.\n\n"
+	} else if err != nil {
 		return nil, nil, err
 	}
 	local := feedback.Local{Names: chats, People: people, Doctor: d.doctor(ctx)}
@@ -103,7 +112,7 @@ func (d *feedbackDeps) agentExFeedback(ctx context.Context, _ *mcp.CallToolReque
 	if err != nil {
 		return nil, nil, err
 	}
-	return textResult(renderFeedbackDraft(draft)), nil, nil
+	return textResult(note + renderFeedbackDraft(draft)), nil, nil
 }
 
 // knownNames returns the chat names and contact names (which the

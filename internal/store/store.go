@@ -60,15 +60,35 @@ func (s *Store) conn() *sql.DB {
 }
 
 // detachedDB is what conn answers while nothing is attached: a closed
-// handle, so every query fails with "database is closed" rather than a nil
-// dereference.
+// handle, so every write fails with "database is closed" rather than a nil
+// dereference. sql.Open only fails when the driver is not registered, a
+// build mistake, so that panics at startup rather than leaving it nil.
 var detachedDB = func() *sql.DB {
 	db, err := sql.Open("sqlite", "file::memory:")
-	if err == nil {
-		_ = db.Close()
+	if err != nil {
+		panic("store: sqlite driver not registered: " + err.Error())
 	}
+	_ = db.Close()
 	return db
 }()
+
+// readConn is how every content read gets its handle: ErrLocked while the
+// guard's condition does not hold or nothing is attached, the current
+// handle otherwise. Reads take the handle only from here, so a read added
+// later cannot skip the lock by forgetting a separate check (the guard
+// test also enumerates every exported method). Callers must not retain
+// the handle across a possible Attach.
+func (s *Store) readConn() (*sql.DB, error) {
+	if err := s.readable(); err != nil {
+		return nil, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.dbh == nil {
+		return nil, ErrLocked
+	}
+	return s.dbh, nil
+}
 
 // Guard makes every read conditional on ready. Reads answer only while
 // ready() reports true; otherwise they return ErrLocked without touching
@@ -102,7 +122,7 @@ func (s *Store) Guard(ready func() bool) {
 // avatars) and must refuse it on the same terms.
 func (s *Store) Readable() error { return s.readable() }
 
-// readable is the check every read runs first.
+// readable is the guard's condition, as readConn checks it.
 func (s *Store) readable() error {
 	s.mu.RLock()
 	ready := s.ready
@@ -211,8 +231,16 @@ func (s *Store) Detach() {
 // was created and never changed, so a cursor stamped with it can tell a
 // fresh database (after a logout wipe and re-pairing) from the one it came
 // from. Not a content read: it is deliberately not guarded, so a cursor can
-// be rendered or checked while the store is locked.
+// be rendered or checked while the store is locked. With nothing attached
+// (between a wipe and the next pairing) there is no generation, and it
+// answers ErrLocked rather than a raw "database is closed".
 func (s *Store) Generation() (string, error) {
+	s.mu.RLock()
+	detached := s.dbh == nil
+	s.mu.RUnlock()
+	if detached {
+		return "", ErrLocked
+	}
 	var gen string
 	if err := s.conn().QueryRow(`SELECT value FROM store_meta WHERE key = 'generation'`).Scan(&gen); err != nil {
 		return "", fmt.Errorf("read store generation: %w", err)

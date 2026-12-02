@@ -17,7 +17,8 @@ import (
 // pg_dump / pg_basebackup.
 func (s *Store) BackupTo(path string) error {
 	// A backup is every row leaving the database at once; it is a read.
-	if err := s.readable(); err != nil {
+	db, err := s.readConn()
+	if err != nil {
 		return err
 	}
 	if _, err := os.Stat(path); err == nil {
@@ -25,7 +26,7 @@ func (s *Store) BackupTo(path string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return errors.New("backup destination could not be checked")
 	}
-	if _, err := s.conn().Exec(`VACUUM INTO ?`, path); err != nil {
+	if _, err := db.Exec(`VACUUM INTO ?`, path); err != nil {
 		return errors.New("back up database: write failed — check free disk space and that the destination directory exists")
 	}
 	return nil

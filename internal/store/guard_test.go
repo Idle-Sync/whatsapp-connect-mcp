@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -58,7 +59,9 @@ func TestGuardLocksEveryContentRead(t *testing.T) {
 		"Counts":                 func() error { _, err := s.Counts(); return err },
 		"MessageMediaRef":        func() error { _, _, _, err := s.MessageMediaRef(chat, "m1"); return err },
 		"BackupTo":               func() error { return s.BackupTo(filepath.Join(t.TempDir(), "b.db")) },
+		"KnownNames":             func() error { _, err := s.KnownNames(); return err },
 	}
+	checkEveryMethodClassified(t, reads)
 
 	*ready = false
 	for name, read := range reads {
@@ -142,5 +145,43 @@ func TestUnguardedStoreReads(t *testing.T) {
 	defer func() { _ = s.Close() }()
 	if _, err := s.Counts(); err != nil {
 		t.Fatalf("Counts on an unguarded store: %v", err)
+	}
+}
+
+// notReads are the exported methods of *Store that return no stored
+// content, so the guard leaves them alone: writes, lifecycle, the
+// integrity check, and the generation (see Generation).
+var notReads = map[string]bool{
+	"UpsertChat": true, "UpsertMessage": true, "UpsertContact": true, "UpsertLIDMapping": true,
+	"MarkRead": true, "InsertCall": true, "FoldLIDs": true, "PruneStubMessages": true,
+	"Guard": true, "Readable": true, "Attach": true, "Detach": true, "Close": true,
+	"QuickCheck": true, "Generation": true,
+}
+
+// checkEveryMethodClassified fails for an exported method of *Store that is
+// neither in reads nor in notReads: a new method must be put on one side,
+// and a read put in reads is then checked against the lock.
+func checkEveryMethodClassified(t *testing.T, reads map[string]func() error) {
+	t.Helper()
+	typ := reflect.TypeOf(&Store{})
+	for i := 0; i < typ.NumMethod(); i++ {
+		name := typ.Method(i).Name
+		if _, ok := reads[name]; !ok && !notReads[name] {
+			t.Errorf("*Store.%s is neither a guarded read nor listed in notReads", name)
+		}
+	}
+}
+
+// Detached (between a wipe and the next pairing), reads answer ErrLocked
+// and so does Generation, rather than a raw "database is closed".
+func TestDetachedStoreAnswersLocked(t *testing.T) {
+	s, ready := guardedStore(t)
+	*ready = true
+	s.Detach()
+	if _, err := s.Chats("", true, 10); !errors.Is(err, ErrLocked) {
+		t.Errorf("Chats after Detach: %v, want ErrLocked", err)
+	}
+	if _, err := s.Generation(); !errors.Is(err, ErrLocked) {
+		t.Errorf("Generation after Detach: %v, want ErrLocked", err)
 	}
 }

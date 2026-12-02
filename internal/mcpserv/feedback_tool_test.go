@@ -251,3 +251,15 @@ func TestAgentExFeedbackFailsWithoutNames(t *testing.T) {
 		t.Fatal("draft succeeded with names unreadable")
 	}
 }
+
+// TestAgentExFeedbackDraftsWhileLocked: with stored reads locked the draft
+// still comes back, saying names were not checked.
+func TestAgentExFeedbackDraftsWhileLocked(t *testing.T) {
+	d, _ := newFeedbackDeps(t, &fakeStore{searchContactsErr: store.ErrLocked}, func(context.Context) (string, error) { return "tok", nil })
+	text := callFeedback(t, d, feedbackInput{
+		Kind: "bug", Title: "list_chats is locked", WhatHappened: "Every read says locked.", Expected: "Reads.",
+	})
+	if !strings.HasPrefix(text, "NOTE: stored chat and contact names are locked") || !draftTokenLine.MatchString(text) {
+		t.Fatalf("draft while locked:\n%s", text)
+	}
+}
