@@ -185,3 +185,20 @@ func TestDetachedStoreAnswersLocked(t *testing.T) {
 		t.Errorf("Generation after Detach: %v, want ErrLocked", err)
 	}
 }
+
+// A backup whose store locks while it is being written (a logout landing
+// mid-copy) leaves no copy behind, finished or partial.
+func TestBackupLockedMidCopyLeavesNothing(t *testing.T) {
+	s, _ := guardedStore(t)
+	calls := 0
+	s.Guard(func() bool { calls++; return calls == 1 }) // readable at the start only
+	dest := filepath.Join(t.TempDir(), "b.db")
+	if err := s.BackupTo(dest); !errors.Is(err, ErrLocked) {
+		t.Fatalf("BackupTo = %v, want ErrLocked", err)
+	}
+	for _, p := range []string{dest, dest + ".partial"} {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s left behind: %v", filepath.Base(p), err)
+		}
+	}
+}

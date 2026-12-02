@@ -26,8 +26,27 @@ func (s *Store) BackupTo(path string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return errors.New("backup destination could not be checked")
 	}
-	if _, err := db.Exec(`VACUUM INTO ?`, path); err != nil {
+	// Written under a temporary name and moved into place only if, once
+	// it is complete, the same database is still attached and readable. A
+	// logout that lands while the copy is being written locks reads before
+	// its wipe starts, so this check sees it, and a full copy of the
+	// account's messages is never left behind in a directory the wipe has
+	// already cleared, or is about to miss.
+	tmp := path + ".partial"
+	if _, err := db.Exec(`VACUUM INTO ?`, tmp); err != nil {
+		_ = os.Remove(tmp)
 		return errors.New("back up database: write failed — check free disk space and that the destination directory exists")
+	}
+	if cur, err := s.readConn(); err != nil || cur != db {
+		_ = os.Remove(tmp)
+		if err == nil {
+			err = ErrLocked
+		}
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return errors.New("back up database: could not move the finished copy into place")
 	}
 	return nil
 }
