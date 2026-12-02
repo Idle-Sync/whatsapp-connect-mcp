@@ -511,3 +511,27 @@ func TestDisconnectedLocksWithNoSocketToConfirm(t *testing.T) {
 		t.Fatal("reads open after a Disconnected")
 	}
 }
+
+// TestHookRetryStopsAtALogout: a retry queued for a pairing must not run
+// once a logout has happened, even if the same account has paired again
+// since; the retry belongs to the pairing that was logged out.
+func TestHookRetryStopsAtALogout(t *testing.T) {
+	b, _ := newTestBridge(t)
+	calls := 0
+	b.OnPaired(func(string) error { calls++; return errors.New("disk full") })
+	const own = "15551234567@s.whatsapp.net"
+	b.remember(own)
+	gen := b.logoutGen.Load()
+
+	if err := b.loggedOut(); err != nil {
+		t.Fatalf("loggedOut: %v", err)
+	}
+	if b.rememberIfStill(own, gen) {
+		t.Fatal("a retry ran after the logout")
+	}
+	b.remember(own) // the same number pairs again
+	before := calls
+	if b.rememberIfStill(own, gen) || calls != before {
+		t.Fatal("a retry from before the logout re-ran the hook for the new pairing")
+	}
+}

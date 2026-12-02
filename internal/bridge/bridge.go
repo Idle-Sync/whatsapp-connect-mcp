@@ -165,6 +165,9 @@ type Bridge struct {
 	// that failed, on a timer — a connection that stays up gives no other
 	// occasion to ask again.
 	retryingHook atomic.Bool
+	// logoutGen counts logouts, so a hook retry started for one pairing
+	// can tell that a logout has happened since.
+	logoutGen atomic.Uint64
 
 	// recovering counts the pairing-recovery goroutines a logout has
 	// started, so a test can cancel openCtx and wait for them to stop
@@ -360,7 +363,11 @@ func (b *Bridge) rememberPaired() {
 func (b *Bridge) remember(own string) {
 	b.pairMu.Lock()
 	defer b.pairMu.Unlock()
+	b.rememberLocked(own)
+}
 
+// rememberLocked is remember with pairMu already held.
+func (b *Bridge) rememberLocked(own string) {
 	b.clientMu.Lock()
 	changed := b.pairedJID != own
 	b.pairedJID = own
@@ -406,6 +413,7 @@ func (b *Bridge) retryHookLater(own string) {
 	if !b.retryingHook.CompareAndSwap(false, true) {
 		return
 	}
+	gen := b.logoutGen.Load()
 	go func() {
 		defer b.retryingHook.Store(false)
 		for b.unservable.Load() {
@@ -414,15 +422,30 @@ func (b *Bridge) retryHookLater(own string) {
 				return
 			case <-time.After(hookRetryEvery):
 			}
-			b.clientMu.RLock()
-			still := b.pairedJID == own
-			b.clientMu.RUnlock()
-			if !still {
+			if !b.rememberIfStill(own, gen) {
 				return
 			}
-			b.remember(own)
 		}
 	}()
+}
+
+// rememberIfStill re-runs remember for own, unless own is no longer the
+// paired account or a logout has happened since gen. The check and the
+// hook run under pairMu, which loggedOut also takes to clear the
+// account: a logout cannot slip in between, and a retry cannot re-adopt
+// (re-create the directory of, and re-attach the store to) an account
+// WhatsApp has just unlinked. It reports whether it ran.
+func (b *Bridge) rememberIfStill(own string, gen uint64) bool {
+	b.pairMu.Lock()
+	defer b.pairMu.Unlock()
+	b.clientMu.RLock()
+	still := b.pairedJID == own
+	b.clientMu.RUnlock()
+	if !still || b.logoutGen.Load() != gen {
+		return false
+	}
+	b.rememberLocked(own)
+	return true
 }
 
 // OnPaired registers fn to run, with the account's own chat JID, whenever
@@ -496,11 +519,17 @@ var errSessionNotCleared = errors.New("logged out on WhatsApp's servers, but the
 // this machine's to keep either way. What changes on that failure is what
 // comes after — see the comment there.
 func (b *Bridge) loggedOut() error {
+	// Under pairMu (then clientMu, the order remember takes them in), so
+	// a paired hook running now finishes before the account is cleared,
+	// and a retry queued behind this sees the logout and stops.
+	b.pairMu.Lock()
 	b.clientMu.Lock()
 	own := b.pairedJID
 	b.pairedJID = ""
 	hook := b.onLoggedOut
 	b.clientMu.Unlock()
+	b.logoutGen.Add(1)
+	b.pairMu.Unlock()
 
 	// Before anything is deleted: a history-sync batch still being
 	// written on another goroutine must find its remaining writes dropped,
