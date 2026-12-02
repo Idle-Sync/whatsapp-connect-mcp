@@ -1350,3 +1350,24 @@ func TestAttachmentKindPrefersTheReference(t *testing.T) {
 func noGitHubLogin(context.Context, string) (string, error) {
 	return "", feedback.ErrNoCredentials
 }
+
+// swapMidPollStore answers the first poll with nothing and then has a
+// different database attached, as a wipe and re-pairing mid-poll would.
+type swapMidPollStore struct{ *fakeStore }
+
+func (s swapMidPollStore) MessagesAfterRowID(chatJID string, afterRowID int64, includeOwn bool, limit int) ([]store.MessageRow, int64, error) {
+	rows, next, err := s.fakeStore.MessagesAfterRowID(chatJID, afterRowID, includeOwn, limit)
+	s.generation = "g2"
+	return rows, next, err
+}
+
+// A long poll whose database is replaced mid-wait answers the stale-cursor
+// error instead of "no new messages" under the old generation.
+func TestPollNoticesTheStoreReplacedMidPoll(t *testing.T) {
+	st := swapMidPollStore{&fakeStore{generation: "g1", afterRowsEmptyCalls: 5}}
+	d := &toolDeps{st: st, live: &fakeLive{}, pollEvery: time.Millisecond}
+	_, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "g1:5000", TimeoutSeconds: 1})
+	if err == nil || !strings.Contains(err.Error(), "stale cursor") {
+		t.Fatalf("err = %v, want the stale-cursor error", err)
+	}
+}

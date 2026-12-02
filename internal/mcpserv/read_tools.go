@@ -851,8 +851,19 @@ func (d *toolDeps) pollNewMessages(ctx context.Context, req *mcp.CallToolRequest
 	lastProgress := time.Now()
 
 	for {
+		// The generation is checked on every pass, before and after the
+		// read: a wipe and a re-pairing mid-poll attach another database,
+		// whose row ids mean something else, and its rows must neither be
+		// returned under this cursor's generation nor be missed while the
+		// poll answers "nothing new" against the wrong file.
+		if err := d.sameGeneration(gen); err != nil {
+			return nil, nil, err
+		}
 		rows, next, err := d.st.MessagesAfterRowID(in.ChatJID, cursor, in.IncludeOwn, store.ClampLimit(in.Limit))
 		if err != nil {
+			return nil, nil, err
+		}
+		if err := d.sameGeneration(gen); err != nil {
 			return nil, nil, err
 		}
 		if len(rows) > 0 {
@@ -934,6 +945,19 @@ func attachmentKind(fromRef, rowKind string) string {
 		return fromRef
 	}
 	return rowKind
+}
+
+// sameGeneration answers errStaleCursor once the attached database is no
+// longer the one generation gen names.
+func (d *toolDeps) sameGeneration(gen string) error {
+	cur, err := d.st.Generation()
+	if err != nil {
+		return err
+	}
+	if cur != gen {
+		return errStaleCursor
+	}
+	return nil
 }
 
 // errStaleCursor answers a cursor stamped with another database's
