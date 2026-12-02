@@ -12,8 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **No confirmed WhatsApp connection, no data.** Stored messages, chats,
   contacts, call history, media and backups are now locked — every MCP
   read tool (the live group and block-list tools included), the dashboard
-  (its trust and readable-chat settings included), and the contact lookups
-  behind a send answer "not connected to WhatsApp" — until WhatsApp confirms on a live
+  (its trust and readable-chat settings included), and the contact
+  lookups behind a send answer "not connected to WhatsApp" — until
+  WhatsApp confirms on a live
   connection that this device is still linked, and they lock again the
   moment that connection drops. Before, a server that started while the
   machine was offline, or that had been logged out from the phone while it
@@ -43,6 +44,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from now) rather than answering "no new messages" against a store that
   numbers rows from one again; a cursor from before this version is
   refused once for the same reason, since it carries no identity to check.
+  Reads lock the moment the logout is seen; the deletion itself runs in
+  the background, and the `logout` command and Unlink wait up to a minute
+  for it to finish. A backup still being written when the logout lands is
+  discarded rather than kept. If a pairing cannot be taken up (its files
+  cannot be opened, say), the dashboard says so instead of blaming the
+  connection.
   A pairing into a running server — the first one, or another number
   after a logout — now switches everything account-bound (media, backups,
   trust list, readable chats, scheduled sends, not only the message
@@ -55,6 +62,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   quietly (sleep, a dropped NAT flow) is only ever reported this way, so
   reads lock after two unanswered keepalives and unlock when one answers
   again or the connection is remade.
+
+- **Scheduled sends that cannot go out for want of a connection are
+  dropped 15 minutes after their time**, so a message scheduled for nine
+  does not go out at three. One held back only by the rate limit is still
+  sent, however late.
 
 ## [0.4.2] - 2026-12-02
 

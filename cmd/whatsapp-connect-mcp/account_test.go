@@ -152,3 +152,25 @@ func TestAdoptAccountClearsLeftoverSessionGrants(t *testing.T) {
 		t.Fatal("a leftover session grant went live with the pairing")
 	}
 }
+
+// recordingAttach records what the wipe did with the store.
+type recordingAttach struct {
+	attached []string
+	detached int
+}
+
+func (r *recordingAttach) Attach(p string) error { r.attached = append(r.attached, p); return nil }
+func (r *recordingAttach) Detach()               { r.detached++ }
+
+// Wiping an account that resolves to the pending one (a JID with no
+// account id) detaches the store instead of re-attaching the very file
+// about to be deleted.
+func TestWipeAccountDetachesWhenTheAccountIsPending(t *testing.T) {
+	st := &recordingAttach{}
+	if err := wipeAccount(t.TempDir(), "not-a-number@lid", st, &bytes.Buffer{}); err != nil {
+		t.Fatalf("wipeAccount: %v", err)
+	}
+	if st.detached != 1 || len(st.attached) != 0 {
+		t.Fatalf("detached %d, attached %v; want a detach and no attach", st.detached, st.attached)
+	}
+}

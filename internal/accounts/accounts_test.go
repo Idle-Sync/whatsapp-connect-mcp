@@ -263,3 +263,20 @@ func TestWipeKeepsGoingPastAFailure(t *testing.T) {
 		}
 	}
 }
+
+// One deadline covers the whole wipe, and a path reached after it has
+// passed still gets one attempt rather than being skipped.
+func TestRemoveRetryingTriesOnceAfterTheDeadline(t *testing.T) {
+	calls := 0
+	err := removeRetrying(func(string) error { calls++; return nil }, "p", time.Now().Add(-time.Second))
+	if err != nil || calls != 1 {
+		t.Fatalf("err %v, calls %d; want one successful attempt", err, calls)
+	}
+	stuck := errors.New("busy")
+	calls = 0
+	start := time.Now()
+	err = removeRetrying(func(string) error { calls++; return stuck }, "p", time.Now().Add(50*time.Millisecond))
+	if !errors.Is(err, stuck) || calls < 2 || time.Since(start) > time.Second {
+		t.Fatalf("err %v, calls %d after %v; want retries until the deadline, then the last error", err, calls, time.Since(start))
+	}
+}

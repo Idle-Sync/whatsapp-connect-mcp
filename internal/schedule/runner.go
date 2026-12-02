@@ -65,9 +65,9 @@ func (r *Runner) Run(ctx context.Context) {
 			// out is not kept forever: the same grace that drops a send
 			// missed while serve was down applies, since a "good morning"
 			// scheduled for nine must not go out at three. A rate-limited
-			// send is retried until it goes through:
-			// the limiter is shared with interactive sends, and a large
-			// batch at one fire time would otherwise lose its tail.
+			// send is retried until it goes through: the limiter is shared
+			// with interactive sends, and a large batch at one fire time
+			// would otherwise lose its tail.
 			if errors.Is(err, ErrNotReady) && time.Since(time.Unix(entry.Delivery.FireAt, 0)) > missedGrace {
 				_, _ = fmt.Fprintf(r.log, "schedule %s dropped — could not be sent within %s of its time\n", entry.ID, missedGrace)
 				_, _ = r.store.Remove(entry.ID)
