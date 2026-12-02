@@ -405,6 +405,14 @@ func (h *Handler) handleMedia(w http.ResponseWriter, r *http.Request) {
 // this authenticated local dashboard — never by a model or MCP tool.
 // Session-scoped grants stay CLI-only.
 func (h *Handler) handleTrust(w http.ResponseWriter, r *http.Request) {
+	// Locked like every read, and for writes too: while WhatsApp has not
+	// confirmed the link (after a logout, the account is the pending one)
+	// a grant or scope change would land in a file the next pairing
+	// replaces, and be lost without a word.
+	if err := h.locked(); err != nil {
+		h.storeError(w, err, "")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		cfg, err := config.LoadFor(h.deps.DataDir, h.accountDir())
@@ -454,6 +462,10 @@ func (h *Handler) handleTrustAdd(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleTrustRemove(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodDelete {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := h.locked(); err != nil {
+		h.storeError(w, err, "")
 		return
 	}
 	jid := strings.TrimPrefix(r.URL.Path, "/api/trust/")

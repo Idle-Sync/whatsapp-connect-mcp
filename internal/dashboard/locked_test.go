@@ -130,8 +130,10 @@ func TestScopeListSaysLockedNotUnknown(t *testing.T) {
 		d.Store = ls
 		d.Bridge = &fakeBridge{status: bridge.Status{State: "offline"}}
 	})
-	if w := mutate(t, h, cookie, http.MethodPost, "/api/scope", `{"jid":"a@s.whatsapp.net"}`); w.Code != http.StatusOK {
-		t.Fatalf("add = %d (%s)", w.Code, w.Body.String())
+	// Adding is refused too: while locked the account may be the pending
+	// one, and the entry would be lost at the next pairing.
+	if w := mutate(t, h, cookie, http.MethodPost, "/api/scope", `{"jid":"a@s.whatsapp.net"}`); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("add while locked = %d (%s), want 503", w.Code, w.Body.String())
 	}
 	w := lockedGet(t, "/api/scope", h, cookie)
 	if w.Code != http.StatusServiceUnavailable {

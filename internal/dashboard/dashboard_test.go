@@ -43,10 +43,12 @@ type fakeStore struct {
 	mediaFilename string
 	mediaKind     string
 	mediaRefErr   error
+
+	readableErr error
 }
 
 func (f *fakeStore) Counts() (store.Counts, error) { return f.counts, nil }
-func (f *fakeStore) Readable() error               { return nil }
+func (f *fakeStore) Readable() error               { return f.readableErr }
 
 func (f *fakeStore) Chats(_ string, _ bool, limit int) ([]store.ChatRow, error) {
 	f.gotLimit = limit

@@ -30,6 +30,14 @@ type scopeRow struct {
 // undone by the first message that talked one into widening it. That is
 // the same rule config.json's trust list already follows.
 func (h *Handler) handleScope(w http.ResponseWriter, r *http.Request) {
+	// Locked like every read, and for writes too: while WhatsApp has not
+	// confirmed the link (after a logout, the account is the pending one)
+	// a grant or scope change would land in a file the next pairing
+	// replaces, and be lost without a word.
+	if err := h.locked(); err != nil {
+		h.storeError(w, err, "")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		cfg, err := config.LoadFor(h.deps.DataDir, h.accountDir())
@@ -135,6 +143,10 @@ func (h *Handler) handleScopeAdd(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleScopeRemove(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodDelete {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := h.locked(); err != nil {
+		h.storeError(w, err, "")
 		return
 	}
 	jid, err := url.PathUnescape(strings.TrimPrefix(r.URL.Path, "/api/scope/"))

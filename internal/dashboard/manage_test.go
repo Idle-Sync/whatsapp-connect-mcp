@@ -14,6 +14,7 @@ import (
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/config"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/gate"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/schedule"
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/store"
 )
 
 func mutate(t *testing.T, h *Handler, cookie *http.Cookie, method, path, body string) *httptest.ResponseRecorder {
@@ -222,5 +223,33 @@ func TestDraftActionRejectsWrongMethod(t *testing.T) {
 	}
 	if del.n != 0 {
 		t.Fatalf("deliveries = %d, want 0", del.n)
+	}
+}
+
+// TestTrustAndScopeLocked: while reads are locked (no confirmed link, or
+// logged out and parked on the pending account) the trust and scope
+// endpoints neither show nor change anything, so a grant cannot land in a
+// file the next pairing replaces.
+func TestTrustAndScopeLocked(t *testing.T) {
+	h, cookie := newTestHandler(t, &fakeStore{readableErr: store.ErrLocked}, nil)
+	for _, c := range []struct{ method, path, body string }{
+		{http.MethodGet, "/api/trust", ""},
+		{http.MethodPost, "/api/trust", `{"jid":"15551234567@s.whatsapp.net"}`},
+		{http.MethodDelete, "/api/trust/15551234567@s.whatsapp.net", ""},
+		{http.MethodGet, "/api/scope", ""},
+		{http.MethodPost, "/api/scope", `{"jid":"15551234567@s.whatsapp.net"}`},
+		{http.MethodDelete, "/api/scope/15551234567@s.whatsapp.net", ""},
+	} {
+		w := mutate(t, h, cookie, c.method, c.path, c.body)
+		if w.Code == http.StatusOK {
+			t.Errorf("%s %s answered 200 while locked: %s", c.method, c.path, w.Body.String())
+		}
+	}
+	cfg, err := config.Load(h.deps.DataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.TrustedJIDs) != 0 || len(cfg.ReadableChats) != 0 {
+		t.Fatalf("a locked endpoint wrote config: %+v", cfg)
 	}
 }
