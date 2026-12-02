@@ -70,6 +70,7 @@ func TestLoggedOutReinitializesToUnpaired(t *testing.T) {
 	}
 	regsBefore := b.handlerRegistrations
 	b.handleEvent(&events.LoggedOut{})
+	b.waitLogouts() // the wipe runs off the event dispatch
 
 	if !b.NeedsPairing() {
 		t.Fatal("bridge still reports paired after LoggedOut")

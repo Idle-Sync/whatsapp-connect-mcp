@@ -1087,6 +1087,7 @@ func TestHandleEventLoggedOutIsReportedLoudly(t *testing.T) {
 	b.diag = &diag
 
 	b.handleEvent(&events.LoggedOut{OnConnect: true, Reason: events.ConnectFailureLoggedOut})
+	b.waitLogouts() // the wipe runs off the event dispatch
 
 	out := diag.String()
 	if !strings.Contains(out, "logged out") || !strings.Contains(out, "setup") {

@@ -118,6 +118,7 @@ func TestLoggedOutWipesAccountAndSessionLeftovers(t *testing.T) {
 		t.Fatalf("DeleteDevice: %v", err)
 	}
 	b.handleEvent(&events.LoggedOut{})
+	b.waitLogouts() // the wipe runs off the event dispatch
 
 	if want := []string{"15551234567@s.whatsapp.net"}; len(hookCalls) != 1 || hookCalls[0] != want[0] {
 		t.Fatalf("logout hook calls = %v, want %v", hookCalls, want)
@@ -133,6 +134,7 @@ func TestLoggedOutWipesAccountAndSessionLeftovers(t *testing.T) {
 	}
 
 	b.handleEvent(&events.LoggedOut{})
+	b.waitLogouts() // the wipe runs off the event dispatch
 	if len(hookCalls) != 1 {
 		t.Fatalf("a repeated LoggedOut ran the hook again: %v", hookCalls)
 	}
@@ -154,6 +156,7 @@ func TestLoggedOutWithoutAccountSkipsHook(t *testing.T) {
 	called := false
 	b.OnLoggedOut(func(string) { called = true })
 	b.handleEvent(&events.LoggedOut{})
+	b.waitLogouts() // the wipe runs off the event dispatch
 	if called {
 		t.Fatal("logout hook ran for a bridge that was never paired")
 	}
@@ -265,6 +268,7 @@ func TestReplacedClientCannotReachTheBridge(t *testing.T) {
 	old, oldID := b.wa(), b.handlerID
 
 	b.handleEvent(&events.LoggedOut{})
+	b.waitLogouts() // the wipe runs off the event dispatch
 	settle()
 	if b.wa() == old {
 		t.Fatal("precondition: the logout did not replace the client")
@@ -295,6 +299,7 @@ func TestPairSuccessUnpausesIngestBeforeConnected(t *testing.T) {
 	}
 
 	b.handleEvent(&events.LoggedOut{})
+	b.waitLogouts() // the wipe runs off the event dispatch
 	b.handleEvent(msg())
 	if len(fake.messages) != 0 {
 		t.Fatalf("a write after the logout was stored: %d messages, want 0", len(fake.messages))
@@ -338,6 +343,7 @@ func TestIngestPausedAfterLogoutUntilRepaired(t *testing.T) {
 	}
 
 	b.handleEvent(&events.LoggedOut{})
+	b.waitLogouts() // the wipe runs off the event dispatch
 	b.handleEvent(msg())
 	if len(fake.messages) != 1 {
 		t.Fatalf("a write after the logout was stored: %d messages, want still 1", len(fake.messages))
@@ -374,6 +380,7 @@ func TestOnPairedFiresOnceForEachNewPairing(t *testing.T) {
 	}
 
 	b.handleEvent(&events.LoggedOut{})
+	b.waitLogouts() // the wipe runs off the event dispatch
 	settle()
 	b.wa().Store.ID = &types.JID{User: "15551234567", Server: types.DefaultUserServer} // in-process re-pair
 	b.handleEvent(&events.Connected{})
@@ -434,6 +441,7 @@ func TestLoggedOutWithoutAccountStillRebuildsTheClient(t *testing.T) {
 	b, _, settle := loggedOutBridge(t)
 	old, regs := b.wa(), b.handlerRegistrations
 	b.handleEvent(&events.LoggedOut{})
+	b.waitLogouts() // the wipe runs off the event dispatch
 	settle()
 	if b.wa() == old || b.handlerRegistrations != regs+1 {
 		t.Fatal("a logout with no remembered account left the old client in place")
@@ -523,7 +531,7 @@ func TestHookRetryStopsAtALogout(t *testing.T) {
 	b.remember(own)
 	gen := b.logoutGen.Load()
 
-	if err := b.loggedOut(); err != nil {
+	if err := <-b.loggedOut(); err != nil {
 		t.Fatalf("loggedOut: %v", err)
 	}
 	if b.rememberIfStill(own, gen) {
@@ -534,4 +542,28 @@ func TestHookRetryStopsAtALogout(t *testing.T) {
 	if b.rememberIfStill(own, gen) || calls != before {
 		t.Fatal("a retry from before the logout re-ran the hook for the new pairing")
 	}
+}
+
+// TestLoggedOutLocksBeforeTheWipe: reads lock the moment loggedOut
+// returns, while the wipe, which can take seconds, runs on its own and
+// does not hold the caller (whatsmeow's event dispatch).
+func TestLoggedOutLocksBeforeTheWipe(t *testing.T) {
+	b, _ := newTestBridge(t)
+	release := make(chan struct{})
+	b.OnLoggedOut(func(string) { <-release })
+	b.remember("15551234567@s.whatsapp.net")
+	b.handleEvent(&events.Connected{})
+
+	returned := make(chan struct{})
+	go func() { b.handleEvent(&events.LoggedOut{}); close(returned) }()
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the LoggedOut handler waited for the wipe")
+	}
+	if b.Ready() {
+		t.Fatal("reads open while the wipe was still running")
+	}
+	close(release)
+	b.waitLogouts()
 }
