@@ -91,6 +91,11 @@ func wipeAccount(dataDir, ownJID string, st attachable, out io.Writer) error {
 	if pending, err := accounts.For(dataDir, ""); err != nil {
 		failures = append(failures, err)
 		st.Detach()
+	} else if pending.Dir == acct.Dir {
+		// The account being wiped is the pending one (a JID with no
+		// account id of its own): attaching it would be a no-op that
+		// leaves the handle open on the file about to be deleted.
+		st.Detach()
 	} else if err := st.Attach(pending.Messages()); err != nil {
 		failures = append(failures, fmt.Errorf("release the account's message store: %w", err))
 		// Let go of the file some other way: a store still naming it

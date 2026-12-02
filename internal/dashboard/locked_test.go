@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -158,5 +159,18 @@ func TestSchedulesAndDraftsLockedWithTheStore(t *testing.T) {
 		if w := lockedGet(t, path, h, cookie); w.Code != http.StatusServiceUnavailable {
 			t.Errorf("%s with a locked store = %d, want 503; body %s", path, w.Code, w.Body.String())
 		}
+	}
+}
+
+// A pairing this run could not take up is reported in /api/status, so the
+// page can say why reads are locked instead of blaming the link.
+func TestStatusReportsPairError(t *testing.T) {
+	h, cookie := newTestHandlerWith(t, func(d *Deps) {
+		d.Store = &lockedStore{}
+		d.Bridge = &fakeBridge{status: bridge.Status{State: "connected", PairError: "disk full"}}
+	})
+	w := lockedGet(t, "/api/status", h, cookie)
+	if !strings.Contains(w.Body.String(), `"pair_error":"disk full"`) {
+		t.Fatalf("/api/status = %s, want the pair error", w.Body.String())
 	}
 }

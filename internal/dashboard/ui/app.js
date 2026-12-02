@@ -173,13 +173,16 @@ async function refreshStatus() {
     document.getElementById("version").textContent = "v" + s.version;
     // Locked means WhatsApp has not confirmed the link on this connection,
     // so nothing stored may be shown — say that, not "0 messages".
-    if (s.locked) statusLine("locked — stored messages can't be shown until WhatsApp confirms this device is still linked" + (s.since ? " · " + s.state + " " + ago(s.since) : ""));
+    // A pairing this run could not take up is locked for that reason, not
+    // for want of a confirmed link: say which.
+    if (s.locked && s.pair_error) statusLine("locked — paired, but this account can't be served yet: " + s.pair_error);
+    else if (s.locked) statusLine("locked — stored messages can't be shown until WhatsApp confirms this device is still linked" + (s.since ? " · " + s.state + " " + ago(s.since) : ""));
     else statusLine(s.messages + " messages · " + s.chats + " chats" + (s.since ? " · " + s.state + " " + ago(s.since) : ""));
 
     const t = document.getElementById("status-table");
     t.replaceChildren();
     row(t, ["state", s.state + "  (for " + ago(s.since) + ")"]);
-    if (s.locked) row(t, ["reads", "locked until WhatsApp confirms the link"], "fail");
+    if (s.locked) row(t, ["reads", s.pair_error ? "locked: this account can't be served yet (" + s.pair_error + ")" : "locked until WhatsApp confirms the link"], "fail");
     // What was already on screen came from the store; once that is locked
     // (or gone — a logout wipes it) the page must not keep showing it.
     if (justLocked) {

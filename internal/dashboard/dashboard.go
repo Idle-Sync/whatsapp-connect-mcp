@@ -287,6 +287,7 @@ func (h *Handler) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		"last_disconnect": st.LastDisconnect,
 		"needs_pairing":   h.deps.Bridge.NeedsPairing(),
 		"locked":          locked,
+		"pair_error":      st.PairError, // why a pairing could not be taken up, "" otherwise
 		"chats":           counts.Chats, "messages": counts.Messages,
 		"contacts": counts.Contacts, "calls": counts.Calls,
 		"version": h.deps.Version,

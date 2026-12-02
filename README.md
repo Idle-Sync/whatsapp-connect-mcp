@@ -541,7 +541,11 @@ machine, discards pending drafts and scheduled sends, and empties what
 whatsmeow leaves behind in `session.db`. A logout from the phone is
 noticed immediately if the server is connected, and on its next successful
 connect if it was not (WhatsApp refuses the login and says why). Settings
-(`account.json`) are kept.
+(`account.json`) are kept, so re-pairing the same number keeps its trust
+list and readable chats. Those lists are JIDs, so they do name contacts and
+groups: to remove them as well, delete that account's `account.json` in the
+data directory, or run `reset`, which deletes every account's data and
+settings.
 
 Re-pairing the same number therefore starts with an empty history. The
 phone sends recent chats back at link time (`--full-history` widens that),
