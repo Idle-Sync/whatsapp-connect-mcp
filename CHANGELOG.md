@@ -11,8 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **No confirmed WhatsApp connection, no data.** Stored messages, chats,
   contacts, call history, media and backups are now locked — every MCP
-  read tool, the dashboard, and the contact lookups behind a send answer
-  "not connected to WhatsApp" — until WhatsApp confirms on a live
+  read tool (the live group and block-list tools included), the dashboard
+  (its trust and readable-chat settings included), and the contact lookups
+  behind a send answer "not connected to WhatsApp" — until WhatsApp confirms on a live
   connection that this device is still linked, and they lock again the
   moment that connection drops. Before, a server that started while the
   machine was offline, or that had been logged out from the phone while it
@@ -20,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   WhatsApp had already revoked. Locked reads say so plainly rather than
   returning an empty list, so an agent does not conclude there are no
   messages. Integrity checks (`doctor`) still run while locked.
+  `agent_ex_feedback` still drafts while locked, but since it cannot read
+  the names to redact then, the draft comes back only to be filed by hand,
+  with no GitHub search and no way to post it from here.
 
 - **Logging out deletes the account's stored data.** Whether the logout
   comes from the phone (Linked devices > Log out — noticed at once if the
