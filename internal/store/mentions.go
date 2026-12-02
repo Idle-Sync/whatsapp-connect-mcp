@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"regexp"
 	"strings"
 )
@@ -19,17 +20,18 @@ var mentionRE = regexp.MustCompile(`(^|\s)@(\d{5,})`)
 // contact on the digits as a phone JID, then the mapped phone number's
 // digits — an unresolvable token is left exactly as it arrived. One cache
 // spans the whole result set, so a token mentioned in fifty rows costs
-// one lookup.
-func (s *Store) resolveMentionRows(rows []MessageRow) {
+// one lookup. db is the handle the read itself got from readConn, so the
+// names come from the same database as the rows.
+func resolveMentionRows(db *sql.DB, rows []MessageRow) {
 	cache := map[string]string{}
 	for i := range rows {
-		rows[i].Text = s.resolveMentions(rows[i].Text, cache)
+		rows[i].Text = resolveMentions(db, rows[i].Text, cache)
 	}
 }
 
 // resolveMentions rewrites the mention tokens in one text. cache maps
 // digits to their resolved name ("" for unresolvable, cached too).
-func (s *Store) resolveMentions(text string, cache map[string]string) string {
+func resolveMentions(db *sql.DB, text string, cache map[string]string) string {
 	if !strings.Contains(text, "@") {
 		return text
 	}
@@ -39,7 +41,7 @@ func (s *Store) resolveMentions(text string, cache map[string]string) string {
 
 		name, ok := cache[digits]
 		if !ok {
-			name = s.mentionName(digits)
+			name = mentionName(db, digits)
 			cache[digits] = name
 		}
 		if name == "" {
@@ -52,11 +54,11 @@ func (s *Store) resolveMentions(text string, cache map[string]string) string {
 // mentionName resolves one mention's digits to a display name, or "" when
 // nothing on record improves on the raw token. Names are flattened of
 // tabs, since rendered rows are tab-separated.
-func (s *Store) mentionName(digits string) string {
+func mentionName(db *sql.DB, digits string) string {
 	lid := digits + "@lid"
 
 	var pn string
-	_ = s.conn().QueryRow(`SELECT pn FROM lid_map WHERE lid = ?`, lid).Scan(&pn)
+	_ = db.QueryRow(`SELECT pn FROM lid_map WHERE lid = ?`, lid).Scan(&pn)
 
 	candidates := []string{lid}
 	if pn != "" {
@@ -66,7 +68,7 @@ func (s *Store) mentionName(digits string) string {
 
 	for _, jid := range candidates {
 		var full, push, business string
-		if err := s.conn().QueryRow(
+		if err := db.QueryRow(
 			`SELECT full_name, push_name, business_name FROM contacts WHERE jid = ?`, jid,
 		).Scan(&full, &push, &business); err != nil {
 			continue

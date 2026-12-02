@@ -196,9 +196,11 @@ func TestBackupLockedMidCopyLeavesNothing(t *testing.T) {
 	if err := s.BackupTo(dest); !errors.Is(err, ErrLocked) {
 		t.Fatalf("BackupTo = %v, want ErrLocked", err)
 	}
-	for _, p := range []string{dest, dest + ".partial"} {
-		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("%s left behind: %v", filepath.Base(p), err)
-		}
+	left, err := os.ReadDir(filepath.Dir(dest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 0 {
+		t.Errorf("left behind: %v", left)
 	}
 }

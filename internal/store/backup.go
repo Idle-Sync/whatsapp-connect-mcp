@@ -32,7 +32,18 @@ func (s *Store) BackupTo(path string) error {
 	// its wipe starts, so this check sees it, and a full copy of the
 	// account's messages is never left behind in a directory the wipe has
 	// already cleared, or is about to miss.
-	tmp := path + ".partial"
+	// The name is unique and this call's own (VACUUM INTO refuses an
+	// existing file, so the placeholder is removed first), so a failure
+	// never deletes a file something else put there.
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.partial")
+	if err != nil {
+		return errors.New("back up database: write failed — check free disk space and that the destination directory exists")
+	}
+	tmp := f.Name()
+	_ = f.Close()
+	if err := os.Remove(tmp); err != nil {
+		return errors.New("back up database: could not prepare the copy")
+	}
 	if _, err := db.Exec(`VACUUM INTO ?`, tmp); err != nil {
 		_ = os.Remove(tmp)
 		return errors.New("back up database: write failed — check free disk space and that the destination directory exists")

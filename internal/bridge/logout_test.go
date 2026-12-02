@@ -650,3 +650,20 @@ func TestConfirmLinkYieldsToALaterLock(t *testing.T) {
 		t.Fatal("an answer from a replaced client lifted the lock")
 	}
 }
+
+// TestPairRefusedWhileALogoutFinishes: until the wipe and the client
+// rebuild are done, a pairing would run on the logged-out client and be
+// overwritten by them, so it is refused.
+func TestPairRefusedWhileALogoutFinishes(t *testing.T) {
+	b, _ := newTestBridge(t)
+	release := make(chan struct{})
+	b.OnLoggedOut(func(string) { <-release })
+	b.remember("15551234567@s.whatsapp.net")
+	b.handleEvent(&events.LoggedOut{})
+	err := b.PairQR(context.Background(), func(string) {})
+	close(release)
+	b.waitLogouts()
+	if !errors.Is(err, errLogoutFinishing) {
+		t.Fatalf("PairQR during the wipe = %v, want errLogoutFinishing", err)
+	}
+}

@@ -9,8 +9,9 @@ import "context"
 // The other calls pass through: the ones that act on a stored message
 // reach it through a store read first, which is locked already.
 //
-// It is applied once, in New, like the scope on the store, so a live tool
-// added later cannot forget it.
+// It is applied once, in New, like the scope on the store, so a tool added
+// later that uses these calls cannot forget it. A method added to Live
+// passes through unlocked until it is listed here.
 type lockedLive struct {
 	Live
 	st Store

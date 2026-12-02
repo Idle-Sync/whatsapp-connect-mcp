@@ -178,6 +178,11 @@ type Bridge struct {
 	// those in flight.
 	logoutMu sync.Mutex
 	logouts  sync.WaitGroup
+	// logoutsPending counts logouts whose slow part has not finished.
+	// PairQR refuses while it is above zero: until the client is rebuilt
+	// the current one is the logged-out one, and a pairing on it would be
+	// overwritten by the wipe and the rebuild still to come.
+	logoutsPending atomic.Int32
 
 	// recovering counts the pairing-recovery goroutines a logout has
 	// started, so a test can cancel openCtx and wait for them to stop
@@ -562,8 +567,10 @@ func (b *Bridge) loggedOut() <-chan error {
 
 	done := make(chan error, 1)
 	b.logouts.Add(1)
+	b.logoutsPending.Add(1)
 	go func() {
 		defer b.logouts.Done()
+		defer b.logoutsPending.Add(-1)
 		b.logoutMu.Lock()
 		defer b.logoutMu.Unlock()
 		done <- b.finishLogout(own, hook)
@@ -843,6 +850,9 @@ func (b *Bridge) WaitForPairing(ctx context.Context) error {
 // cancelled. Must be called before Connect, and only when NeedsPairing is
 // true.
 func (b *Bridge) PairQR(ctx context.Context, show func(code string)) error {
+	if b.logoutsPending.Load() > 0 {
+		return errLogoutFinishing
+	}
 	b.setState(stConnecting)
 	cl := b.wa()
 
@@ -961,6 +971,10 @@ func (b *Bridge) Logout(ctx context.Context) error {
 		return errors.New("log out: logged out and reads locked; the wipe is still finishing in the background")
 	}
 }
+
+// errLogoutFinishing is PairQR's answer while a logout is still deleting
+// the previous account's data.
+var errLogoutFinishing = errors.New("start pairing: the last logout is still finishing — try again in a moment")
 
 // logoutWaitMax bounds how long Logout waits for the wipe to finish.
 const logoutWaitMax = time.Minute

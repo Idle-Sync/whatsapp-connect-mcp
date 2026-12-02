@@ -263,7 +263,7 @@ func (s *Store) Messages(chatJID string, beforeTS, afterTS int64, limit int) ([]
 	if err != nil {
 		return nil, fmt.Errorf("list messages: %w", err)
 	}
-	s.resolveMentionRows(out)
+	resolveMentionRows(db, out)
 	return out, nil
 }
 
@@ -289,7 +289,7 @@ func (s *Store) RecentMessages(chatJID string, limit int) ([]MessageRow, error) 
 		return nil, fmt.Errorf("recent messages: %w", err)
 	}
 	reverseMessages(out)
-	s.resolveMentionRows(out)
+	resolveMentionRows(db, out)
 	return out, nil
 }
 
@@ -316,7 +316,7 @@ func (s *Store) MessagesSince(chatJID string, ts int64, id string, limit int) ([
 	if err != nil {
 		return nil, fmt.Errorf("messages since: %w", err)
 	}
-	s.resolveMentionRows(out)
+	resolveMentionRows(db, out)
 	return out, nil
 }
 
@@ -340,7 +340,7 @@ func (s *Store) MessagesBefore(chatJID string, ts int64, id string, limit int) (
 		return nil, fmt.Errorf("messages before: %w", err)
 	}
 	reverseMessages(out)
-	s.resolveMentionRows(out)
+	resolveMentionRows(db, out)
 	return out, nil
 }
 
@@ -398,7 +398,7 @@ func (s *Store) SearchMessages(query, chatJID string, limit int) ([]MessageRow, 
 	if err != nil {
 		return nil, fmt.Errorf("search messages: %w", err)
 	}
-	s.resolveMentionRows(out)
+	resolveMentionRows(db, out)
 	return out, nil
 }
 
@@ -456,7 +456,7 @@ func (s *Store) MessageContext(chatJID, id string, before, after int) ([]Message
 	out = append(out, beforeRows...)
 	out = append(out, target)
 	out = append(out, afterRows...)
-	s.resolveMentionRows(out)
+	resolveMentionRows(db, out)
 	return out, nil
 }
 
@@ -535,7 +535,7 @@ func (s *Store) LastInteraction(jid string) (MessageRow, bool, error) {
 	if err != nil {
 		return MessageRow{}, false, fmt.Errorf("last interaction: %w", err)
 	}
-	m.Text = s.resolveMentions(m.Text, map[string]string{})
+	m.Text = resolveMentions(db, m.Text, map[string]string{})
 	return m, true, nil
 }
 
@@ -743,7 +743,7 @@ func (s *Store) MessagesAfterRowID(chatJID string, afterRowID int64, includeOwn 
 	if err := dbRows.Err(); err != nil {
 		return nil, 0, fmt.Errorf("poll messages: %w", err)
 	}
-	s.resolveMentionRows(rows)
+	resolveMentionRows(db, rows)
 	return rows, nextRowID, nil
 }
 
