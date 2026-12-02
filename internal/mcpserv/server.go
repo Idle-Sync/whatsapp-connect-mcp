@@ -118,6 +118,7 @@ func New(st Store, scope Scope, live Live, g *gate.Gate, sched *Scheduler, media
 	}, nil)
 
 	st = newScopedStore(st, scope)
+	live = lockedLive{Live: live, st: st}
 	registerReadTools(server, st, live, mediaDir, doc)
 	registerSendTools(server, st, g)
 	if sched != nil {
