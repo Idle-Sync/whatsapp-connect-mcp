@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/accounts"
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/sessiontrust"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/store"
 )
 
@@ -118,5 +119,36 @@ func TestWipeAccountWipesEvenWhenTheStoreCannotBeReleased(t *testing.T) {
 		if _, err := os.Lstat(gone); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s survives a wipe whose store release failed (stat err = %v)", filepath.Base(gone), err)
 		}
+	}
+}
+
+// TestAdoptAccountClearsLeftoverSessionGrants: a grant a killed earlier
+// process left in an account's directory must not go live when this run
+// pairs into that account.
+func TestAdoptAccountClearsLeftoverSessionGrants(t *testing.T) {
+	dataDir := t.TempDir()
+	const own = "15550001111@s.whatsapp.net"
+	acct, err := accounts.For(dataDir, own)
+	if err != nil {
+		t.Fatalf("For: %v", err)
+	}
+	if err := os.MkdirAll(acct.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := sessiontrust.Add(acct.Dir, "2@s.whatsapp.net"); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "start.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	p, err := adoptAccount(dataDir, own, st, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("adoptAccount: %v", err)
+	}
+	if sessiontrust.Open(p.Dir).Trusted("2@s.whatsapp.net") {
+		t.Fatal("a leftover session grant went live with the pairing")
 	}
 }

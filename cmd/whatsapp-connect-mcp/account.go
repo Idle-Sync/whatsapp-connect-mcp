@@ -8,6 +8,7 @@ import (
 
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/accounts"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/config"
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/sessiontrust"
 )
 
 // prepareAccount resolves where the paired account's data lives, moving a
@@ -109,6 +110,26 @@ func wipeAccount(dataDir, ownJID string, st attachable, out io.Writer) error {
 		return fmt.Errorf("%w — run `whatsapp-connect-mcp reset` to finish removing the account's data", errors.Join(failures...))
 	}
 	return nil
+}
+
+// adoptAccount readies the account a pairing named for this running
+// server: its directory, its message store attached, and no session
+// grants. Session grants are for this process only; the startup clear
+// covered the directory the run started on, but an account this run
+// pairs into later may hold grants a killed earlier process left, and
+// they must not go live with the binding.
+func adoptAccount(dataDir, ownJID string, st attachable, out io.Writer) (accounts.Paths, error) {
+	p, err := prepareAccount(dataDir, ownJID, out)
+	if err != nil {
+		return accounts.Paths{}, err
+	}
+	if err := st.Attach(p.Messages()); err != nil {
+		return accounts.Paths{}, err
+	}
+	if err := sessiontrust.Open(p.Dir).ClearAtStartup(); err != nil {
+		return accounts.Paths{}, err
+	}
+	return p, nil
 }
 
 // attachable is the slice of *store.Store this needs, kept narrow so the

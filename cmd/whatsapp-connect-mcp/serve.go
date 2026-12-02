@@ -196,11 +196,8 @@ func runServe(args []string) int {
 	// place. An error keeps ingest paused and reads locked (bridge.Ready)
 	// until the hook succeeds at a later connect.
 	br.OnPaired(func(own string) error {
-		p, err := prepareAccount(dataDir, own, os.Stderr)
+		p, err := adoptAccount(dataDir, own, st, os.Stderr)
 		if err != nil {
-			return err
-		}
-		if err := st.Attach(p.Messages()); err != nil {
 			return err
 		}
 		account.Set(p)
@@ -234,7 +231,12 @@ func runServe(args []string) int {
 		// backup, a schedule — re-seeds the directory just wiped, and the
 		// wiped account's trust list stops answering for whoever pairs
 		// next.
-		if p, err := accounts.For(dataDir, ""); err == nil {
+		if p, err := accounts.For(dataDir, ""); err != nil {
+			fmt.Fprintf(os.Stderr, "serve: park on the pending account after the logout: %v\n", err)
+		} else {
+			if err := sessiontrust.Open(p.Dir).ClearAtStartup(); err != nil {
+				fmt.Fprintf(os.Stderr, "serve: %v\n", err)
+			}
 			account.Set(p)
 			if _, err := schedStore.Rebind(p.Dir, time.Now()); err != nil {
 				fmt.Fprintf(os.Stderr, "serve: %v\n", err)
