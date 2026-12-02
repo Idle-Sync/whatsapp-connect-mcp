@@ -143,9 +143,15 @@ type Bridge struct {
 	// answer from the unanswering socket does not lift it either.
 	keepAliveLocked atomic.Bool
 
-	// disconnectSeq counts Disconnected events, so a probe started for one
-	// lifts the lock only if no later Disconnected has landed since.
-	disconnectSeq atomic.Uint64
+	// lockSeq counts the locks lockLink raises, so a confirmLink started
+	// for one lifts it only if no later lock has been raised since.
+	// lockMu makes raising a lock and confirmLink's lifting of it one step
+	// each, so neither can land between the other's check and its change.
+	lockSeq atomic.Uint64
+	lockMu  sync.Mutex
+	// probe is the request confirmLink sends; nil means probeLink. A
+	// field so tests can answer it without a socket.
+	probe func(ctx context.Context, cl *whatsmeow.Client) error
 
 	// onLoggedOut runs once per logout, server- or user-initiated, with the
 	// account that was logged out. See OnLoggedOut. onPaired runs whenever

@@ -8,9 +8,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
@@ -470,16 +472,16 @@ func TestLogoutWordingPinnedToWhatsmeow(t *testing.T) {
 	}
 }
 
-// TestStaleKeepAliveTimeoutIsIgnored: a timeout from a socket that has
-// since been replaced (its LastSuccess predates the current connect) must
-// not lock the healthy new one — no restored event would ever lift it.
-func TestStaleKeepAliveTimeoutIsIgnored(t *testing.T) {
+// TestStaleKeepAliveTimeoutIsUndoneByTheCurrentSocket: a timeout from a
+// socket that has since been replaced locks, but the current socket
+// answering confirmLink's request lifts that lock; no restored event
+// would ever come for it.
+func TestStaleKeepAliveTimeoutIsUndoneByTheCurrentSocket(t *testing.T) {
 	b, _ := newTestBridge(t)
+	b.probe = func(context.Context, *whatsmeow.Client) error { return nil }
 	b.handleEvent(&events.Connected{})
 	b.handleEvent(&events.KeepAliveTimeout{ErrorCount: 5, LastSuccess: time.Now().Add(-time.Minute)})
-	if !b.Ready() {
-		t.Fatal("a keepalive timeout from a replaced socket locked reads")
-	}
+	eventually(t, "the current socket's answer to lift the lock", b.Ready)
 }
 
 // TestKeepAliveLocksSocketWithNoAnsweredPing: whatsmeow seeds a socket's
@@ -488,8 +490,11 @@ func TestStaleKeepAliveTimeoutIsIgnored(t *testing.T) {
 // reports that seed, slightly older than the connect, and must still lock.
 func TestKeepAliveLocksSocketWithNoAnsweredPing(t *testing.T) {
 	b, _ := newTestBridge(t)
+	b.probe = func(context.Context, *whatsmeow.Client) error { return errors.New("no answer") }
 	b.handleEvent(&events.Connected{})
-	b.handleEvent(&events.KeepAliveTimeout{ErrorCount: 2, LastSuccess: time.Now().Add(-2 * time.Second)})
+	// The loop started well before Connected: a login that took minutes.
+	b.handleEvent(&events.KeepAliveTimeout{ErrorCount: 2, LastSuccess: time.Now().Add(-3 * time.Minute)})
+	time.Sleep(50 * time.Millisecond)
 	if b.Ready() {
 		t.Fatal("a socket that never answered a ping kept reads open")
 	}
@@ -566,4 +571,82 @@ func TestLoggedOutLocksBeforeTheWipe(t *testing.T) {
 	}
 	close(release)
 	b.waitLogouts()
+}
+
+// eventually waits up to two seconds for cond.
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// TestConfirmLinkLiftsALateDisconnected: a Disconnected that lands after
+// the new socket's Connected locks, and the new socket's answer lifts it.
+func TestConfirmLinkLiftsALateDisconnected(t *testing.T) {
+	b, _ := newTestBridge(t)
+	b.probe = func(context.Context, *whatsmeow.Client) error { return nil }
+	b.handleEvent(&events.Connected{})
+	b.handleEvent(&events.Disconnected{})
+	eventually(t, "the answer to lift the lock", b.Ready)
+}
+
+// TestConfirmLinkKeepsTheLockWithoutAnAnswer: no answer, no unlock, and
+// it keeps asking.
+func TestConfirmLinkKeepsTheLockWithoutAnAnswer(t *testing.T) {
+	prev := confirmRetryFirst
+	confirmRetryFirst = time.Millisecond
+	t.Cleanup(func() { confirmRetryFirst = prev })
+	b, _ := newTestBridge(t)
+	var asked atomic.Int32
+	b.probe = func(context.Context, *whatsmeow.Client) error { asked.Add(1); return errors.New("timeout") }
+	b.handleEvent(&events.Connected{})
+	b.handleEvent(&events.Disconnected{})
+	eventually(t, "a second request", func() bool { return asked.Load() >= 2 })
+	if b.Ready() {
+		t.Fatal("reads opened with no answer")
+	}
+	b.handleEvent(&events.Connected{}) // ends the asking
+}
+
+// TestConfirmLinkYieldsToALaterLock: an answer for a lock that a later
+// one has superseded lifts nothing, and neither does one for a client
+// that has been replaced.
+func TestConfirmLinkYieldsToALaterLock(t *testing.T) {
+	b, _ := newTestBridge(t)
+	release := make(chan struct{})
+	var calls atomic.Int32
+	b.probe = func(context.Context, *whatsmeow.Client) error {
+		if calls.Add(1) == 1 {
+			<-release // the first lock's answer, held back
+			return nil
+		}
+		return errors.New("no answer") // the later lock's requests
+	}
+	b.handleEvent(&events.Connected{})
+	b.handleEvent(&events.Disconnected{})
+	eventually(t, "the first request", func() bool { return calls.Load() >= 1 })
+	b.handleEvent(&events.Disconnected{})
+	close(release)
+	time.Sleep(50 * time.Millisecond)
+	if b.Ready() {
+		t.Fatal("an answer for a superseded lock lifted the later one")
+	}
+
+	b2, _ := newTestBridge(t)
+	held := make(chan struct{})
+	b2.probe = func(context.Context, *whatsmeow.Client) error { <-held; return nil }
+	b2.handleEvent(&events.Connected{})
+	old := b2.wa()
+	b2.handleEvent(&events.Disconnected{})
+	b2.setClient(b2.container.NewDevice())
+	close(held)
+	time.Sleep(50 * time.Millisecond)
+	if b2.wa() != old && b2.Ready() {
+		t.Fatal("an answer from a replaced client lifted the lock")
+	}
 }
