@@ -36,10 +36,11 @@ func NewRunner(store *Store, deliver func(ctx context.Context, d gate.Delivery) 
 }
 
 // Run fires entries as they come due until ctx is cancelled. A
-// rate-limited delivery, or one refused because the server is not
-// connected (ErrNotReady), is retried until it goes through (the entry
-// stays); any other failure drops the entry — a send that failed once
-// must not silently retry into a duplicate delivery later.
+// rate-limited delivery is retried until it goes through (the entry
+// stays). One refused because the server is not connected (ErrNotReady)
+// is retried too, but dropped once it is more than missedGrace past its
+// time. Any other failure drops the entry — a send that failed once must
+// not silently retry into a duplicate delivery later.
 func (r *Runner) Run(ctx context.Context) {
 	for {
 		entry, ok := r.next()
@@ -60,11 +61,14 @@ func (r *Runner) Run(ctx context.Context) {
 		err := r.deliver(ctx, entry.Delivery)
 		switch {
 		case errors.Is(err, gate.ErrRateLimited), errors.Is(err, ErrNotReady):
-			// Waiting, not failing — but not forever: the same grace that
-			// drops a send missed while serve was down applies to one the
-			// connection kept from going out. A "good morning" scheduled
-			// for nine must not go out at three.
-			if time.Since(time.Unix(entry.Delivery.FireAt, 0)) > missedGrace {
+			// Waiting, not failing. A send the connection kept from going
+			// out is not kept forever: the same grace that drops a send
+			// missed while serve was down applies, since a "good morning"
+			// scheduled for nine must not go out at three. A rate-limited
+			// send is retried until it goes through:
+			// the limiter is shared with interactive sends, and a large
+			// batch at one fire time would otherwise lose its tail.
+			if errors.Is(err, ErrNotReady) && time.Since(time.Unix(entry.Delivery.FireAt, 0)) > missedGrace {
 				_, _ = fmt.Fprintf(r.log, "schedule %s dropped — could not be sent within %s of its time\n", entry.ID, missedGrace)
 				_, _ = r.store.Remove(entry.ID)
 				continue

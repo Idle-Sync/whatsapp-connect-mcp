@@ -346,6 +346,26 @@ func TestRunnerRetriesNotReady(t *testing.T) {
 	waitFor(t, "entry removed after delivery", func() bool { return len(s.List()) == 0 })
 }
 
+// A rate-limited send is retried until it goes through, however late: the
+// limiter is shared with interactive sends, and the grace that drops a
+// send the connection held back must not drop one that was only queued.
+func TestRunnerKeepsRateLimitedPastGrace(t *testing.T) {
+	s := mustLoad(t, t.TempDir())
+	late := time.Now().Add(-2 * missedGrace).Unix()
+	if _, err := s.Add(gate.Delivery{Kind: "text", To: "111@s.whatsapp.net", Text: "late", FireAt: late}, "preview"); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	rec := &recordingDeliver{errs: []error{gate.ErrRateLimited}}
+	r := NewRunner(s, rec.deliver, io.Discard)
+	r.retryEvery = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go r.Run(ctx)
+
+	waitFor(t, "delivery after the rate limit", func() bool { return rec.count() == 2 })
+	waitFor(t, "entry removed after delivery", func() bool { return len(s.List()) == 0 })
+}
+
 // Rebind moves the file the store persists to; what is in memory carries
 // over and lands in the new place on the next change.
 func TestRebindMovesTheFile(t *testing.T) {
