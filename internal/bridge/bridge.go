@@ -143,6 +143,10 @@ type Bridge struct {
 	// answer from the unanswering socket does not lift it either.
 	keepAliveLocked atomic.Bool
 
+	// disconnectSeq counts Disconnected events, so a probe started for one
+	// lifts the lock only if no later Disconnected has landed since.
+	disconnectSeq atomic.Uint64
+
 	// onLoggedOut runs once per logout, server- or user-initiated, with the
 	// account that was logged out. See OnLoggedOut. onPaired runs whenever
 	// the remembered account changes to a new one. See OnPaired.

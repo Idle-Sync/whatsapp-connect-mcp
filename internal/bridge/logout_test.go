@@ -473,3 +473,41 @@ func TestStaleKeepAliveTimeoutIsIgnored(t *testing.T) {
 		t.Fatal("a keepalive timeout from a replaced socket locked reads")
 	}
 }
+
+// TestKeepAliveLocksSocketWithNoAnsweredPing: whatsmeow seeds a socket's
+// LastSuccess when its keepalive loop starts, after the handshake but
+// before Connected. A socket that dies before its first ping is answered
+// reports that seed, slightly older than the connect, and must still lock.
+func TestKeepAliveLocksSocketWithNoAnsweredPing(t *testing.T) {
+	b, _ := newTestBridge(t)
+	b.handleEvent(&events.Connected{})
+	b.handleEvent(&events.KeepAliveTimeout{ErrorCount: 2, LastSuccess: time.Now().Add(-2 * time.Second)})
+	if b.Ready() {
+		t.Fatal("a socket that never answered a ping kept reads open")
+	}
+}
+
+// TestDisconnectedLeavesUnpairedAlone: a logout leaves the bridge
+// unpaired; a Disconnected from the socket the logout closed, landing
+// afterwards, must not turn that into "connecting", which nothing would
+// ever change again.
+func TestDisconnectedLeavesUnpairedAlone(t *testing.T) {
+	b, _ := newTestBridge(t)
+	b.setState(stUnpaired)
+	b.handleEvent(&events.Disconnected{})
+	if got := connState(b.state.Load()); got != stUnpaired {
+		t.Fatalf("state after a late Disconnected = %v, want unpaired", got)
+	}
+}
+
+// TestDisconnectedLocksWithNoSocketToConfirm: whatsmeow's IsLoggedIn
+// stays true across a drop, so it must not keep reads open; with no socket
+// to confirm, the lock holds.
+func TestDisconnectedLocksWithNoSocketToConfirm(t *testing.T) {
+	b, _ := newTestBridge(t)
+	b.handleEvent(&events.Connected{})
+	b.handleEvent(&events.Disconnected{})
+	if b.Ready() {
+		t.Fatal("reads open after a Disconnected")
+	}
+}
