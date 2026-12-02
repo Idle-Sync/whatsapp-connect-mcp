@@ -52,6 +52,100 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reads lock after two unanswered keepalives and unlock when one answers
   again or the connection is remade.
 
+## [0.4.2] - 2026-12-02
+
+### Changed
+
+- **`agent_ex_feedback` drafts take the same time however long the report
+  is.** Names are matched against one read of every chat and contact name
+  in the readable-chat scope, instead of two database scans per word. A
+  contact's push name and business name are now redacted too, not only
+  the name shown for them. If the names cannot be read, the draft fails
+  instead of going out with names unchecked.
+
+### Fixed
+
+- **The dashboard shows a business message's header image as a picture.**
+  A template, interactive or buttons message with an image header showed
+  only a download link. `/api/messages` now gives each media row's
+  attachment kind as `media_kind`, and the page shows image headers inline,
+  with the message text under them.
+
+## [0.4.1] - 2026-12-02
+
+### Added
+
+- **`agent_ex_feedback`: agents can report problems with this server.**
+  When a tool errors, a description misleads, or a tool is missing, an
+  agent can file it as an issue on this repository from the user's own
+  GitHub login, instead of the finding being lost in chat. It follows the
+  send tools' draft-then-commit flow with no trusted shortcut: the first
+  call posts nothing and returns the exact text and a `draft_token`, and
+  only the re-issued call with that token posts it. It checks for existing
+  issues first and offers a comment on a likely match instead. It adds the
+  version, OS, transport and `doctor`'s findings itself, and replaces JIDs,
+  phone numbers, emails, paths, tokens, and the names of chats and contacts
+  it finds in the agent's text with placeholders. It posts with the GitHub
+  CLI's login or `feedback_github_token` in `config.json`; without either
+  it returns the draft and a prefilled link. At most 3 posts a day,
+  counted across restarts. `"feedback_disabled": true` in `config.json`
+  removes the tool, and `doctor` reports which of these states applies.
+  Like `doctor`, it works before pairing.
+
+### Fixed
+
+- **Business messages are stored with their text.** Templates,
+  interactive menus, button and list messages, and the replies to them
+  (`interactive_response`, `button_reply`, `list_reply`) used to be stored
+  as `other:<type>` with no text, so `list_messages` showed only an id and
+  `search_messages` could not find them. Their title, body, footer, button
+  labels with the link or number each leads to, list rows, and the option a
+  reply picked are now kept as the message's text, under the kinds
+  `template`, `interactive`, `buttons`, `list`, `interactive_response`,
+  `button_reply` and `list_reply`. A header image, video or document is
+  downloadable with `download_media`. Any message type still without a
+  decoder keeps the readable text it carries instead of being stored empty.
+  Only messages received from now on are decoded; ones already stored
+  stay as they were.
+
+## [0.4.0] - 2026-12-01
+
+### Breaking / Behaviour changes
+
+- **An unpaired stdio server now starts and answers tool calls with a
+  pairing error instead of waiting.** `serve` over stdio used to sit
+  silent until a pairing existed, so a client set up before pairing hung
+  at startup and a directory scanner, which can never scan a QR code, got
+  no tool list at all. It now answers `initialize` and `tools/list` right
+  away. Every tool call except `doctor` returns "not paired, run
+  `whatsapp-connect-mcp setup`" until pairing completes, and the tools
+  then start working without a restart. This applies only to a server
+  that started unpaired: after a WhatsApp-side logout later in the run,
+  local reads keep working as before. The WhatsApp connect also moves
+  into the background with the same retry `serve --http` already had, so
+  a stdio server whose first connect fails stays up and retries instead of
+  exiting. `serve --http` is unchanged.
+
+### Added
+
+- **Tool annotations on all 28 tools.** Each tool now declares MCP's
+  `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint`,
+  so a client can tell a local lookup from a call that reaches WhatsApp or
+  removes something. A test pins the value for every tool.
+- **Tool descriptions say which tool to use instead.** For example,
+  `list_messages` points to `search_messages` for finding messages by text,
+  and `send_message` to `send_media`, `send_voice_note`, `create_poll` and
+  `schedule_send`.
+- `glama.json`, naming the listing's maintainers on Glama.
+
+### Fixed
+
+- The README said 24 tools (14 read, 10 gated); the server has 28: 15 read
+  tools and 13 send tools.
+- `poll_new_messages`'s description repeated half a sentence and
+  contradicted itself about what the first call returns. It now describes
+  both ways to start (no cursor, or `tail: N`) once each.
+
 ## [0.3.9] - 2026-09-10
 
 ### Fixed

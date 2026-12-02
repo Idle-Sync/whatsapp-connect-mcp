@@ -372,11 +372,14 @@ document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeLig
 // inline lazy-loaded picture (the server only serves verified raster
 // types inline; a refused or failed load falls back to the placeholder)
 // that opens in the lightbox on click, everything else as the kind
-// placeholder plus a download link. Media bytes come from this server's
-// own /api/media — the page still makes zero external requests.
+// placeholder plus a download link. The attachment's own kind
+// (media_kind) decides, so a template's header image shows inline too.
+// Media bytes come from this server's own /api/media — the page still
+// makes zero external requests.
 function mediaNode(m) {
   const label = "[" + m.kind + "]";
-  if (m.kind === "image" || m.kind === "sticker") {
+  const kind = m.media_kind || m.kind;
+  if (kind === "image" || kind === "sticker") {
     const img = document.createElement("img");
     img.className = "media-img";
     img.loading = "lazy";

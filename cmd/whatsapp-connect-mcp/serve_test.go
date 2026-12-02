@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/bridge"
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/config"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/mediapath"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/store"
 )
@@ -86,7 +87,7 @@ func TestRunStdioAnnouncesReady(t *testing.T) {
 
 // TestConnectWhenPairedCancelledWhileWaiting: an unpaired bridge plus a
 // cancelled context must return context.Canceled without any network
-// dial — the stdio path's clean-shutdown contract.
+// dial — the background connect's clean-shutdown contract.
 func TestConnectWhenPairedCancelledWhileWaiting(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "messages.db"))
@@ -160,5 +161,33 @@ func TestRetryConnectStopsOnCancel(t *testing.T) {
 	}
 	if out.Len() != 0 {
 		t.Fatalf("a cancelled attempt must not be reported as a retry; got %q", out.String())
+	}
+}
+
+// TestUntilPairedStaysLiftedAfterALaterLogout: the pairing guard is for a
+// server that started unpaired. Once pairing has been seen, a later logout
+// (NeedsPairing true again) must not bring the guard back.
+func TestUntilPairedStaysLiftedAfterALaterLogout(t *testing.T) {
+	needs := true
+	guard := untilPaired(func() bool { return needs })
+	if !guard() {
+		t.Fatal("guard = false before pairing, want true")
+	}
+	needs = false
+	if guard() {
+		t.Fatal("guard = true after pairing, want false")
+	}
+	needs = true // a WhatsApp-side logout
+	if guard() {
+		t.Fatal("guard came back after a logout, want it to stay lifted")
+	}
+}
+
+func TestNewFeedbackFilerHonoursTheOptOut(t *testing.T) {
+	if newFeedbackFiler(config.Config{FeedbackDisabled: true}, t.TempDir(), "") != nil {
+		t.Fatal("feedback_disabled still built a filer, so agent_ex_feedback would be listed")
+	}
+	if newFeedbackFiler(config.Config{}, t.TempDir(), "127.0.0.1:2178") == nil {
+		t.Fatal("no filer with feedback on")
 	}
 }

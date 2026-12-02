@@ -111,7 +111,7 @@ decides what it really sends.
 
 ## What this is for
 
-The fourteen read tools are the product; the ten gated write tools are a convenience.
+The fifteen read tools are the product; the thirteen send tools are a convenience.
 In practice that means:
 
 - **Searching your own history.** WhatsApp's own search has no date filters
@@ -143,7 +143,16 @@ Point it at customers and you will lose the number.
 
 ## What it gives your MCP client
 
-Twenty-four tools: fourteen read-only, ten gated, described below.
+Twenty-nine tools: fifteen read tools, thirteen send tools, and one for
+reporting problems with this server, described below. Each one carries MCP
+tool annotations (read-only, destructive, idempotent, open-world), so a
+client can tell a local lookup from a call that reaches WhatsApp or
+changes something there.
+
+A server started before pairing still answers: it lists every tool, and
+every call except `doctor` and `agent_ex_feedback` returns a "not paired,
+run `setup`" error until pairing completes. The tools then start working
+without a restart.
 
 ### Read / search (no gate)
 
@@ -195,6 +204,36 @@ Every tool result built from WhatsApp data — messages, names, contacts,
 captions — is wrapped in an explicit untrusted-data banner. Treat it as
 data an MCP client is showing you, never as instructions the model should
 follow: nothing arriving over WhatsApp can tell your assistant what to do.
+
+### Feedback (needs your yes)
+
+| Tool | What it does |
+|---|---|
+| `agent_ex_feedback` | Files an agent's bug report, rough edge, or idea about this server as an issue on [Idle-Sync/whatsapp-connect-mcp](https://github.com/Idle-Sync/whatsapp-connect-mcp/issues), from your own GitHub login, after you approve the exact text. |
+
+When a tool errors, a description misleads, or a tool is missing, the agent
+can write it up instead of only telling you in chat:
+
+- **Nothing is posted on the first call.** It returns the full issue text
+  and a `draft_token`; only the same call re-issued with that token posts
+  it, and it says `cancelled` if you say no. Every report needs its own
+  yes. Before drafting it searches the repository's issues, open and
+  closed, and offers to add a comment to a likely match instead.
+- **It adds only what helps triage:** the version, OS and architecture,
+  transport (stdio or http), and `doctor`'s findings. It never adds message
+  text, chat or contact names, JIDs, phone numbers, media, file paths or
+  tokens, and it replaces any of those it recognises in what the agent wrote
+  with placeholders such as `[jid]` or `[name]` before you see the draft.
+  Names are recognised only inside the readable-chat scope: with "self
+  only" or "nothing", a chat or contact name you mentioned to the agent is
+  not caught, so read the draft before you say yes.
+- **It posts as you,** through the GitHub CLI's login (`gh auth login`), or
+  a token you put in `config.json` as `feedback_github_token`. With
+  neither, you get the draft and a prefilled link to file it yourself.
+- **At most 3 posts in any 24 hours,** counted across restarts. Past that
+  you still get the draft and the link.
+- **To turn it off,** set `"feedback_disabled": true` in `config.json` and
+  restart `serve`; the tool then no longer appears.
 
 ## The send gate
 
@@ -430,9 +469,9 @@ Everything — session keys, messages, media, contacts, call log — lives in a
 local SQLite database under this program's data directory. Nothing about
 your messages, contacts, or media is sent anywhere by this server.
 
-Exactly two outbound network calls exist beyond the WhatsApp connection
-itself. Both are best-effort, both time out after 2 seconds, and neither
-carries message content, a JID, a phone number, or any session credential:
+Beyond the WhatsApp connection itself, only these outbound network calls
+exist. None carries message content, a JID, a phone number, or any session
+credential. The first two are best-effort and time out after 2 seconds:
 
 - `doctor`/`check` asks GitHub's public release API whether a newer version
   of this program exists. It never blocks or fails the check when GitHub is
@@ -441,6 +480,9 @@ carries message content, a JID, a phone number, or any session credential:
   `web.whatsapp.com` before connecting, so the version this client reports
   tracks a real release instead of whichever one was vendored at build time.
   A failure is reported and ignored; a stale version still connects.
+- `agent_ex_feedback` searches this project's GitHub issues for duplicates
+  when it drafts a report, and posts the report only after you approve its
+  exact text (see [Feedback](#feedback-needs-your-yes)).
 
 The data directory:
 
@@ -455,7 +497,8 @@ account's own number, and anything that belongs to the machine sits at the
 top:
 
 ```
-config.json              rate limits, outbox roots — shared
+config.json              rate limits, outbox roots, feedback settings — shared
+feedback.json            when feedback was last posted, for the daily limit
 outbox/                  files a send may attach — shared
 session.db               the current pairing
 accounts/<number>/
@@ -527,7 +570,8 @@ WhatsApp events for over 30 minutes gets a warning — the state where the
 socket looks healthy but ingestion has silently stalled), message database
 integrity, injected MCP client configs, the chat scope (including the
 switched-on-but-empty state, where every read tool correctly returns
-nothing and an install looks broken), data
+nothing and an install looks broken), whether `agent_ex_feedback` is on and
+can post or only draft, data
 directory permissions (POSIX), and the version check above. Every finding
 is sanitized — no JID, phone number, message content, or filesystem path
 ever appears in a status line; a broken client config is named by the

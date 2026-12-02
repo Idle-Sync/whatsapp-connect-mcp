@@ -12,6 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"go.mau.fi/whatsmeow/proto/waE2E"
+	"google.golang.org/protobuf/proto"
+
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/bridge"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/store"
 )
@@ -449,5 +452,55 @@ func TestMessagesBeforeReturnsOlderWithMoreFlag(t *testing.T) {
 	}
 	if strings.Contains(body, `"cursor"`) {
 		t.Fatal("the load-older page must not carry a forward cursor")
+	}
+}
+
+// TestMessagesReportAttachmentKind: a template row whose header is an
+// image says so in media_kind, so the page shows it inline; a plain image
+// row's media_kind is its own kind without a store lookup.
+func TestMessagesReportAttachmentKind(t *testing.T) {
+	ref, err := proto.Marshal(&waE2E.Message{ImageMessage: &waE2E.ImageMessage{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := &fakeStore{
+		msgs: []store.MessageRow{
+			{ChatJID: "c", ID: "t1", TS: 5, Kind: "template", Text: "Your order", HasMedia: true},
+			{ChatJID: "c", ID: "i1", TS: 6, Kind: "image", HasMedia: true},
+			{ChatJID: "c", ID: "x1", TS: 7, Kind: "text", Text: "hi"},
+		},
+		mediaRef: ref,
+	}
+	h, cookie := newTestHandler(t, fs, &fakeBridge{status: bridge.Status{State: "connected"}})
+	w := authedGet(t, h, cookie, "/api/messages?chat=c%40s.whatsapp.net")
+	var page messagesPage
+	if err := json.NewDecoder(w.Body).Decode(&page); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(page.Messages) != 3 {
+		t.Fatalf("messages = %v", page.Messages)
+	}
+	if got := page.Messages[0]["media_kind"]; got != "image" {
+		t.Errorf("template header media_kind = %v, want image", got)
+	}
+	if got := page.Messages[1]["media_kind"]; got != "image" {
+		t.Errorf("image media_kind = %v, want image", got)
+	}
+	if _, ok := page.Messages[2]["media_kind"]; ok {
+		t.Errorf("a row without media has media_kind: %v", page.Messages[2])
+	}
+
+	fs.mediaRefErr = errors.New("gone")
+	w = authedGet(t, h, cookie, "/api/messages?chat=c%40s.whatsapp.net")
+	page = messagesPage{}
+	if err := json.NewDecoder(w.Body).Decode(&page); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got := page.Messages[0]["media_kind"]; got != "" {
+		t.Errorf("unreadable ref media_kind = %v, want empty", got)
+	}
+	// The image row never asks the store, so a failing lookup leaves it be.
+	if got := page.Messages[1]["media_kind"]; got != "image" {
+		t.Errorf("image media_kind with failing lookups = %v, want image", got)
 	}
 }

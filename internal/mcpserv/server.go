@@ -6,6 +6,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/feedback"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/gate"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/store"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/version"
@@ -34,6 +35,9 @@ type DoctorEnv struct {
 	// mid-run logout. Both are *bridge.Bridge methods of those names.
 	IngestErrors   func() uint64
 	LastDisconnect func() string
+	// FeedbackToken overrides how doctor's feedback check finds a GitHub
+	// login; nil asks the GitHub CLI. Only tests set it.
+	FeedbackToken func(ctx context.Context, configured string) (string, error)
 }
 
 // Store is the read query API this package needs. It mirrors *store.Store's
@@ -49,6 +53,7 @@ type Store interface {
 	SearchMessages(query, chatJID string, limit int) ([]store.MessageRow, error)
 	MessageContext(chatJID, id string, before, after int) ([]store.MessageRow, error)
 	SearchContacts(query string, limit int) ([]store.ContactRow, error)
+	KnownNames() ([]store.KnownName, error)
 	LastInteraction(jid string) (store.MessageRow, bool, error)
 	OldestMessage(chatJID string) (store.MessageRow, bool, error)
 	CountMessagesOlderThan(chatJID string, ts int64) (int, error)
@@ -79,6 +84,9 @@ type Live interface {
 	GroupInfo(ctx context.Context, groupJID string) (subject, description, ownerJID string, admins []string, err error)
 	Blocklist(ctx context.Context) ([]string, error)
 	DownloadMedia(ctx context.Context, ref []byte, destDir, filename string) (string, error)
+	// MediaKind names the attachment ref holds ("image", "document", …),
+	// or "" for none; the saved file's extension follows it.
+	MediaKind(ref []byte) string
 	RequestOlderMessages(ctx context.Context, chatJID, msgID string, fromMe bool, ts int64, count int) error
 }
 
@@ -100,7 +108,10 @@ const serverName = "whatsapp-connect-mcp"
 // than at each call site so a tool added later cannot forget it. Nothing
 // in this package can widen its own scope: the allowlist lives in
 // config.json, which no MCP tool writes.
-func New(st Store, scope Scope, live Live, g *gate.Gate, sched *Scheduler, mediaDir func() string, doc DoctorEnv) *mcp.Server {
+//
+// fb files agent feedback on GitHub (agent_ex_feedback); nil leaves that
+// tool out, which is how the feedback_disabled setting takes effect.
+func New(st Store, scope Scope, live Live, g *gate.Gate, sched *Scheduler, mediaDir func() string, doc DoctorEnv, fb *feedback.Filer) *mcp.Server {
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:    serverName,
 		Version: version.Version,
@@ -111,6 +122,9 @@ func New(st Store, scope Scope, live Live, g *gate.Gate, sched *Scheduler, media
 	registerSendTools(server, st, g)
 	if sched != nil {
 		registerScheduleTools(server, st, sched)
+	}
+	if fb != nil {
+		registerFeedbackTool(server, st, fb, doc)
 	}
 
 	return server

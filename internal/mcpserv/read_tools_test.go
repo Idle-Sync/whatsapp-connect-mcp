@@ -10,6 +10,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/feedback"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/store"
 )
 
@@ -118,6 +119,17 @@ func (f *fakeStore) MessageContext(_, _ string, before, after int) ([]store.Mess
 func (f *fakeStore) SearchContacts(_ string, limit int) ([]store.ContactRow, error) {
 	f.searchContactsLimit = limit
 	return f.searchContactsRet, f.searchContactsErr
+}
+
+func (f *fakeStore) KnownNames() ([]store.KnownName, error) {
+	var out []store.KnownName
+	for _, c := range f.chatsRet {
+		out = append(out, store.KnownName{JID: c.JID, Name: c.Name})
+	}
+	for _, c := range f.searchContactsRet {
+		out = append(out, store.KnownName{JID: c.JID, Name: c.Name, Contact: true})
+	}
+	return out, f.searchContactsErr
 }
 
 func (f *fakeStore) LastInteraction(_ string) (store.MessageRow, bool, error) {
@@ -248,6 +260,8 @@ func (f *fakeLive) GroupInfo(_ context.Context, _ string) (string, string, strin
 func (f *fakeLive) Blocklist(_ context.Context) ([]string, error) {
 	return f.blocklist, f.blocklistErr
 }
+
+func (f *fakeLive) MediaKind([]byte) string { return "" }
 
 func (f *fakeLive) DownloadMedia(_ context.Context, _ []byte, destDir, filename string) (string, error) {
 	f.downloadDestDir = destDir
@@ -920,7 +934,7 @@ func TestDownloadMediaSelectorValidation(t *testing.T) {
 func TestDoctorResultIsNotBannerWrapped(t *testing.T) {
 	dataDir := t.TempDir()
 	st := &fakeStore{}
-	env := DoctorEnv{Home: dataDir, BinaryPath: filepath.Join(dataDir, "bin"), LoggedIn: func() bool { return false }}
+	env := DoctorEnv{Home: dataDir, BinaryPath: filepath.Join(dataDir, "bin"), LoggedIn: func() bool { return false }, FeedbackToken: noGitHubLogin}
 	d := &toolDeps{st: st, live: &fakeLive{}, mediaDir: func() string { return dataDir }, doctorEnv: env}
 
 	result, _, err := d.doctor(context.Background(), nil, struct{}{})
@@ -940,7 +954,7 @@ func TestDoctorResultIsNotBannerWrapped(t *testing.T) {
 func TestDoctorPropagatesDatabaseIntegrityFailure(t *testing.T) {
 	dataDir := t.TempDir()
 	st := &fakeStore{quickCheckErr: errors.New("corrupt")}
-	d := &toolDeps{st: st, live: &fakeLive{}, mediaDir: func() string { return dataDir }, doctorEnv: DoctorEnv{Home: dataDir, BinaryPath: filepath.Join(dataDir, "bin")}}
+	d := &toolDeps{st: st, live: &fakeLive{}, mediaDir: func() string { return dataDir }, doctorEnv: DoctorEnv{Home: dataDir, BinaryPath: filepath.Join(dataDir, "bin"), FeedbackToken: noGitHubLogin}}
 
 	result, _, err := d.doctor(context.Background(), nil, struct{}{})
 	if err != nil {
@@ -997,7 +1011,7 @@ func TestRegisterReadToolsBuildsAllElevenSchemasWithoutPanicking(t *testing.T) {
 	// schema. Exercising the full registration path (rather than only the
 	// handler methods, as the other tests in this file do) is what would
 	// catch a struct tag or type mistake in any of the eleven tools.
-	server := New(&fakeStore{}, nil, &fakeLive{}, nil, nil, func() string { return t.TempDir() }, DoctorEnv{})
+	server := New(&fakeStore{}, nil, &fakeLive{}, nil, nil, func() string { return t.TempDir() }, DoctorEnv{}, nil)
 	if server == nil {
 		t.Fatal("New() returned a nil server")
 	}
@@ -1322,4 +1336,17 @@ func TestPollNewMessagesCursorsCarryTheStoreGeneration(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "cursor format changed") {
 		t.Fatalf("unstamped cursor: err = %v, want the format-changed error", err)
 	}
+}
+
+// A template's header image is saved as an image, not by the row's kind.
+func TestAttachmentKindPrefersTheReference(t *testing.T) {
+	if attachmentKind("image", "template") != "image" || attachmentKind("", "document") != "document" {
+		t.Fatal("attachmentKind")
+	}
+}
+
+// noGitHubLogin stands in for the GitHub CLI in doctor's feedback check,
+// so these tests never depend on the machine's own gh login.
+func noGitHubLogin(context.Context, string) (string, error) {
+	return "", feedback.ErrNoCredentials
 }

@@ -414,11 +414,85 @@ func decodeMessage(evt *events.Message) (m store.Message, chatName string, isGro
 	case msg.GetSecretEncryptedMessage() != nil:
 		m.Kind = "view_once"
 		m.Text = "(view-once media — viewable only on the paired phone)"
+	case msg.GetTemplateMessage() != nil:
+		tm := msg.GetTemplateMessage()
+		m.Kind = "template"
+		var header *waE2E.Message
+		m.Text, header = templateText(tm)
+		m.QuotedID = tm.GetContextInfo().GetStanzaID()
+		setHeaderMedia(&m, header)
+	case msg.GetInteractiveMessage() != nil:
+		im := msg.GetInteractiveMessage()
+		m.Kind = "interactive"
+		var header *waE2E.Message
+		m.Text, header = interactiveText(im)
+		m.QuotedID = im.GetContextInfo().GetStanzaID()
+		setHeaderMedia(&m, header)
+	case msg.GetButtonsMessage() != nil:
+		bm := msg.GetButtonsMessage()
+		m.Kind = "buttons"
+		var header *waE2E.Message
+		m.Text, header = buttonsText(bm)
+		m.QuotedID = bm.GetContextInfo().GetStanzaID()
+		setHeaderMedia(&m, header)
+	case msg.GetListMessage() != nil:
+		lm := msg.GetListMessage()
+		m.Kind = "list"
+		m.Text = listText(lm)
+		m.QuotedID = lm.GetContextInfo().GetStanzaID()
+	case msg.GetInteractiveResponseMessage() != nil:
+		r := msg.GetInteractiveResponseMessage()
+		m.Kind = "interactive_response"
+		m.Text = interactiveResponseText(r)
+		m.QuotedID = r.GetContextInfo().GetStanzaID()
+	case msg.GetButtonsResponseMessage() != nil:
+		r := msg.GetButtonsResponseMessage()
+		m.Kind = "button_reply"
+		var l lines
+		l.add(r.GetSelectedDisplayText(), idLine(r.GetSelectedButtonID()))
+		m.Text = l.String()
+		m.QuotedID = r.GetContextInfo().GetStanzaID()
+	case msg.GetTemplateButtonReplyMessage() != nil:
+		r := msg.GetTemplateButtonReplyMessage()
+		m.Kind = "button_reply"
+		var l lines
+		l.add(r.GetSelectedDisplayText(), idLine(r.GetSelectedID()))
+		m.Text = l.String()
+		m.QuotedID = r.GetContextInfo().GetStanzaID()
+	case msg.GetListResponseMessage() != nil:
+		r := msg.GetListResponseMessage()
+		m.Kind = "list_reply"
+		var l lines
+		l.add(r.GetTitle(), r.GetDescription(), idLine(r.GetSingleSelectReply().GetSelectedRowID()))
+		m.Text = l.String()
+		m.QuotedID = r.GetContextInfo().GetStanzaID()
 	default:
+		// No decoder for this type: keep whatever readable text it carries
+		// rather than storing it empty, and say what type it was.
 		m.Kind = otherKind(msg)
+		m.Text = readableText(msg.ProtoReflect())
 	}
 
 	return m, chatName, isGroup
+}
+
+// setHeaderMedia attaches a structured message's header image, video or
+// document as the row's media, so download_media can fetch it.
+func setHeaderMedia(m *store.Message, header *waE2E.Message) {
+	if header == nil {
+		return
+	}
+	m.MediaRef = marshalMediaRef(header)
+	m.MediaFilename = header.GetDocumentMessage().GetFileName()
+}
+
+// idLine renders the id of the option a reply picked, which is what a
+// business's own records key on.
+func idLine(id string) string {
+	if strings.TrimSpace(id) == "" {
+		return ""
+	}
+	return "id: " + id
 }
 
 // unwrapMessage peels the FutureProofMessage envelopes WhatsApp nests real
@@ -476,7 +550,7 @@ func pollCreation(msg *waE2E.Message) *waE2E.PollCreationMessage {
 // content, so it is only ever the hint of last resort.
 func otherKind(msg *waE2E.Message) string {
 	var first, fallback string
-	msg.ProtoReflect().Range(func(fd protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
+	rangeInOrder(msg.ProtoReflect(), func(fd protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
 		name := string(fd.Name())
 		trimmed := strings.TrimSuffix(name, "Message")
 		if trimmed == name || trimmed == "" {

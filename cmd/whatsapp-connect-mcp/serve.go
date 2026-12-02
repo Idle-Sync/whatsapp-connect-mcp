@@ -22,6 +22,7 @@ import (
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/config"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/dashboard"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/doctor"
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/feedback"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/gate"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/httpauth"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/instancelock"
@@ -258,7 +259,8 @@ func runServe(args []string) int {
 		LastEventAt: br.LastEventAt, OpenedAt: br.OpenedAt,
 		IngestErrors: br.IngestErrors, LastDisconnect: br.LastDisconnect,
 	}
-	server := mcpserv.New(st, config.NewScopeReaderAt(dataDir, account.Dir), br, g, &mcpserv.Scheduler{Gate: schedGate, Store: schedStore}, account.Dir, doc)
+	server := mcpserv.New(st, config.NewScopeReaderAt(dataDir, account.Dir), br, g, &mcpserv.Scheduler{Gate: schedGate, Store: schedStore}, account.Dir, doc,
+		newFeedbackFiler(cfg, dataDir, *httpAddr))
 
 	if *httpAddr != "" {
 		token, created, err := httpauth.LoadOrCreateToken(dataDir)
@@ -282,7 +284,7 @@ func runServe(args []string) int {
 		go func() {
 			_ = retryConnect(ctx, func(ctx context.Context) error {
 				return connectWhenPaired(ctx, br, os.Stderr)
-			}, os.Stderr, connectRetryMin, connectRetryMax)
+			}, os.Stderr, connectRetryFirst, connectRetryCap)
 		}()
 
 		dashH := dashboard.New(dashboard.Deps{
@@ -302,24 +304,77 @@ func runServe(args []string) int {
 		return runHTTP(ctx, server, dashH, *httpAddr, token, os.Stderr)
 	}
 
-	// stdio keeps the blocking behavior: one client, no dashboard, no
-	// reason to accept traffic before the session is usable.
-	if err := connectWhenPaired(ctx, br, os.Stderr); err != nil {
-		if errors.Is(err, context.Canceled) {
-			return 0 // shutdown signal while waiting — a clean stop
-		}
-		fmt.Fprintf(os.Stderr, "serve: %v\n", err)
-		return 1
+	// stdio answers MCP straight away, paired or not. An unpaired server
+	// that waited before answering left a client set up ahead of pairing
+	// hanging at startup, and gave a directory scanner (which can never
+	// scan a QR code) no tool list at all. If it starts unpaired, every
+	// tool but doctor returns the pairing error until pairing lands; the
+	// connect runs in the background and is retried, as in http mode.
+	if br.NeedsPairing() {
+		_, _ = fmt.Fprintln(os.Stderr, "serve: answering MCP now; tool calls return a pairing error until `whatsapp-connect-mcp setup` completes")
+		mcpserv.RequirePairing(server, untilPaired(br.NeedsPairing))
 	}
+	go func() {
+		_ = retryConnect(ctx, func(ctx context.Context) error {
+			return connectWhenPaired(ctx, br, os.Stderr)
+		}, os.Stderr, connectRetryFirst, connectRetryCap)
+	}()
 	return runStdio(ctx, server, os.Stderr)
+}
+
+// newFeedbackFiler builds what agent_ex_feedback files reports with, or
+// returns nil when config.json turns the tool off. The daily-limit log
+// sits in the machine's data directory, next to the setting, because the
+// reports go out under one person's GitHub login, not a WhatsApp
+// account's. The token is read from config.json on each use, as trust is,
+// so setting or changing it needs no restart.
+func newFeedbackFiler(cfg config.Config, dataDir, httpAddr string) *feedback.Filer {
+	if cfg.FeedbackDisabled {
+		return nil
+	}
+	transport := "stdio"
+	if httpAddr != "" {
+		transport = "http"
+	}
+	return feedback.New(feedback.Options{
+		DataDir:   dataDir,
+		Version:   version.String(),
+		Transport: transport,
+		Token: func(ctx context.Context) (string, error) {
+			c, err := config.Load(dataDir)
+			if err != nil {
+				return "", err
+			}
+			return feedback.ResolveToken(ctx, c.FeedbackGitHubToken)
+		},
+	})
+}
+
+// untilPaired wraps needsPairing so it reports true only until the first
+// time it reports false, then false for the rest of the process. The
+// pairing guard is for a server that started before any pairing existed,
+// when the store is empty and every answer would mislead. A later
+// WhatsApp-side logout must not re-engage it: local history is still
+// there and still readable, as it is over http.
+func untilPaired(needsPairing func() bool) func() bool {
+	var paired atomic.Bool
+	return func() bool {
+		if paired.Load() {
+			return false
+		}
+		if needsPairing() {
+			return true
+		}
+		paired.Store(true)
+		return false
+	}
 }
 
 // connectWhenPaired waits for a pairing if none exists (announcing the
 // wait, so an operator watching the log knows why nothing is happening),
 // refreshes the announced WhatsApp Web version best-effort, then connects.
-// In stdio mode runServe calls it synchronously before the transport; in
-// http mode it runs in the background so the listener — and the
-// dashboard's QR page — are reachable while unpaired.
+// Both transports run it in the background, so MCP (and, over http, the
+// dashboard's QR page) answers while unpaired.
 func connectWhenPaired(ctx context.Context, br *bridge.Bridge, errOut io.Writer) error {
 	if br.NeedsPairing() {
 		_, _ = fmt.Fprintln(errOut, "not paired — run: whatsapp-connect-mcp setup")
@@ -355,14 +410,14 @@ func tidyStore(st *store.Store, br *bridge.Bridge, errOut io.Writer) {
 }
 
 // Backoff for the http transport's startup connect: first retry after
-// connectRetryMin, doubling per failure up to connectRetryMax, forever. A
+// connectRetryFirst, doubling per failure up to connectRetryCap, forever. A
 // service manager starts serve at login, often before DNS answers, and
 // whatsmeow only auto-reconnects a connection that once existed — so an
 // initial connect that fails is never retried by anything else, and before
 // this loop the only remedy was a manual restart.
 const (
-	connectRetryMin = 5 * time.Second
-	connectRetryMax = time.Minute
+	connectRetryFirst = 5 * time.Second
+	connectRetryCap   = time.Minute
 )
 
 // retryConnect calls connect until it succeeds or ctx is done, sleeping a
@@ -381,7 +436,7 @@ func retryConnect(ctx context.Context, connect func(context.Context) error, errO
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		_, _ = fmt.Fprintf(errOut, "serve: %v — retrying in %s (the server stays up and the dashboard is reachable; stored messages stay locked until the connection lands)\n", err, delay)
+		_, _ = fmt.Fprintf(errOut, "serve: %v — retrying in %s (the server stays up and keeps answering MCP meanwhile; stored messages stay locked until the connection lands)\n", err, delay)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

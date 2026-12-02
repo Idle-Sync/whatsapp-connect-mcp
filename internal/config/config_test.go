@@ -510,3 +510,35 @@ func TestTrustReaderForgetsLastGoodOnAccountChange(t *testing.T) {
 		t.Fatal("account a's trusted contact still trusted after switching to account b")
 	}
 }
+
+// The feedback settings belong to the person at this machine. Saving any
+// other setting (a trust grant, a scope change) must keep them, and must
+// keep the token out of the account file.
+func TestSaveForKeepsFeedbackSettingsInConfigJSON(t *testing.T) {
+	dir, acct := t.TempDir(), t.TempDir()
+	if err := SaveFor(dir, acct, Config{FeedbackDisabled: true, FeedbackGitHubToken: "tok"}); err != nil {
+		t.Fatalf("SaveFor: %v", err)
+	}
+	cfg, err := LoadFor(dir, acct)
+	if err != nil {
+		t.Fatalf("LoadFor: %v", err)
+	}
+	cfg.TrustedJIDs = []string{"a@s.whatsapp.net"}
+	if err := SaveFor(dir, acct, cfg); err != nil {
+		t.Fatalf("SaveFor: %v", err)
+	}
+	got, err := LoadFor(dir, acct)
+	if err != nil {
+		t.Fatalf("LoadFor: %v", err)
+	}
+	if !got.FeedbackDisabled || got.FeedbackGitHubToken != "tok" {
+		t.Fatalf("feedback settings lost on save: %+v", got)
+	}
+	data, err := os.ReadFile(filepath.Join(acct, accountFileName)) // #nosec G304 -- test temp dir
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "feedback") {
+		t.Fatalf("account.json carries feedback settings: %s", data)
+	}
+}

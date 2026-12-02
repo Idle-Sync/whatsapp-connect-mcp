@@ -825,3 +825,53 @@ func (s *Store) MessageMediaRef(chatJID, id string) (ref []byte, filename, kind 
 	}
 	return ref, filename, kind, nil
 }
+
+// KnownName is one chat or contact name and the JID it belongs to.
+// Contact is true for a contact's name, false for a chat's.
+type KnownName struct {
+	JID, Name string
+	Contact   bool
+}
+
+// KnownNames returns, uncapped, every non-empty stored chat name, and
+// every non-empty full, push and business name of every contact. A
+// contact's names are listed twice over where they name a chat: under the
+// contact's own JID, and under the JID of the chat they name, a DM keyed
+// on the same JID or a lid-addressed chat that lid_map pairs with it. So a
+// caller that keeps only some JIDs (the readable-chat scope) still has
+// the names behind every chat it keeps, as Chat's display name would show
+// them. It is for redacting names from text: one query however long the
+// text is, rather than a LIKE scan per word.
+func (s *Store) KnownNames() ([]KnownName, error) {
+	rows, err := s.conn().Query(`
+WITH people(owner, full_name, push_name, business_name) AS (
+  SELECT jid, full_name, push_name, business_name FROM contacts
+  UNION ALL
+  SELECT ch.jid, c.full_name, c.push_name, c.business_name
+    FROM chats ch JOIN lid_map lm ON lm.lid = ch.jid JOIN contacts c ON c.jid = lm.pn
+)
+SELECT jid, name, 0 FROM chats WHERE name <> ''
+UNION ALL
+SELECT owner, full_name, 1 FROM people WHERE full_name <> ''
+UNION ALL
+SELECT owner, push_name, 1 FROM people WHERE push_name <> ''
+UNION ALL
+SELECT owner, business_name, 1 FROM people WHERE business_name <> ''`)
+	if err != nil {
+		return nil, fmt.Errorf("known names: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []KnownName
+	for rows.Next() {
+		var n KnownName
+		if err := rows.Scan(&n.JID, &n.Name, &n.Contact); err != nil {
+			return nil, fmt.Errorf("known names: %w", err)
+		}
+		out = append(out, n)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("known names: %w", err)
+	}
+	return out, nil
+}
