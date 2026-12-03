@@ -2,8 +2,11 @@ package dashboard
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -110,6 +113,10 @@ func TestBackupRefusedWhileLocked(t *testing.T) {
 	h.ServeHTTP(w, r)
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("/api/backup with a locked store = %d, want 503; body %s", w.Code, w.Body.String())
+	}
+	// Nothing is created on the way to the refusal.
+	if _, err := os.Stat(filepath.Join(h.accountFiles(), "backups")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a refused backup created the backups folder: %v", err)
 	}
 }
 

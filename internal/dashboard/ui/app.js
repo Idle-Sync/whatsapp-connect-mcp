@@ -192,12 +192,16 @@ async function refreshStatus() {
       loadChats();
       loadDrafts();
       loadSchedules();
+      loadTrust();
+      loadScope();
     }
     // And back: the "locked" placeholders must not outlive the lock.
     if (justUnlocked) {
       loadChats();
       loadDrafts();
       loadSchedules();
+      loadTrust();
+      loadScope();
     }
     row(t, ["last event", s.last_event ? ago(s.last_event) + " ago" : "none yet"]);
     row(t, ["reconnects", String(s.reconnects)]);
@@ -1112,7 +1116,7 @@ async function loadTrust() {
   const ul = document.getElementById("trust-list");
   skeleton(ul, 3, "2.4rem");
   let jids;
-  try { jids = await api("/api/trust"); } catch (e) { empty(ul, "Couldn't load the trust list."); return; }
+  try { jids = await api("/api/trust"); } catch (e) { empty(ul, e.body && e.body.locked ? errorMessage(e) : "Couldn't load the trust list."); return; }
   ul.replaceChildren();
   if (jids.length === 0) { empty(ul, "No trusted contacts. Every send drafts first."); return; }
   for (const j of jids) {

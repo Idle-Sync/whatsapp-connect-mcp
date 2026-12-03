@@ -585,9 +585,26 @@ func (h *Handler) handleDraftAction(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, http.StatusOK, map[string]any{"sent": res.Sent, "message_id": res.MessageID})
 }
 
+// backupLocked answers a backup refused by the lock. The lock is the
+// store's, not the file's: the command-line backup works on this machine
+// regardless, and someone about to unlink should know that before they do.
+func (h *Handler) backupLocked(w http.ResponseWriter, err error) {
+	h.writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+		"error":  err.Error() + " — to export before unlinking, run `whatsapp-connect-mcp backup` in a terminal",
+		"locked": true,
+	})
+}
+
 func (h *Handler) handleBackup(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	// The lock is checked before anything is created: while unpaired the
+	// account is the pending one, and a refused backup must not leave a
+	// backups folder there. BackupTo checks again for the copy itself.
+	if err := h.locked(); err != nil {
+		h.backupLocked(w, err)
 		return
 	}
 	path := store.DefaultBackupPath(h.accountFiles(), time.Now())
@@ -597,13 +614,7 @@ func (h *Handler) handleBackup(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.deps.Store.BackupTo(path); err != nil {
 		if errors.Is(err, store.ErrLocked) {
-			// The lock is the store's, not the file's: the command-line
-			// backup works on this machine regardless, and someone about
-			// to unlink should know that before they do.
-			h.writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-				"error":  err.Error() + " — to export before unlinking, run `whatsapp-connect-mcp backup` in a terminal",
-				"locked": true,
-			})
+			h.backupLocked(w, err)
 			return
 		}
 		h.storeError(w, err, err.Error()) // BackupTo errors are path-free by contract
