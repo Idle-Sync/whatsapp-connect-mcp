@@ -5,6 +5,7 @@ package bridge
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -106,12 +107,90 @@ type Bridge struct {
 	// once per logout re-initialization; every other access is a read.
 	clientMu sync.RWMutex
 	client   *whatsmeow.Client
+	// handlerID is handleEvent's registration on the current client, so
+	// the registration can be removed when the client is replaced: a client
+	// that has been swapped out still dispatches to its handlers (a late
+	// LoggedOut from its stream-error goroutine, say), and one that could
+	// reach handleEvent would act on the bridge's new pairing.
+	handlerID uint32
 	// handlerRegistrations counts how many times setClient has built a
 	// client and registered the event handler on it. It exists so tests can
 	// prove every client setClient ever produces gets the handler exactly
 	// once, which is what guarantees no call sequence can double-dispatch
 	// events.
 	handlerRegistrations int
+	// pairedJID is the own chat JID of the account this bridge last knew
+	// itself to be paired as, remembered at every connect (and whenever a
+	// paired device is loaded) so a logout can still name the account whose
+	// data is now to go. It has to be remembered rather than read: by the
+	// time a server-side logout is dispatched, whatsmeow has already blanked
+	// the device identity. Guarded by clientMu.
+	pairedJID string
+	// ingestPaused is pausedIngest's condition: set the instant loggedOut
+	// records a logout — before the wipe — and cleared when a pairing is
+	// next remembered. Never set by a mere disconnect, so a reconnect's
+	// catch-up is kept. unservable records that the paired hook refused
+	// the current account, so the reconnects that follow — which remember
+	// the same account again — do not lift the pause either.
+	ingestPaused atomic.Bool
+	unservable   atomic.Bool
+
+	// keepAliveLocked records that the lock in force was raised by missed
+	// keepalives — the one lock a restored keepalive may lift. Cleared by
+	// every change to a state other than connecting, so a stale
+	// KeepAliveRestored from an old socket cannot lift a lock raised by a
+	// disconnect, and consulted by connectErr so an already-connected
+	// answer from the unanswering socket does not lift it either.
+	keepAliveLocked atomic.Bool
+
+	// lockSeq counts the locks lockLink raises, so a confirmLink started
+	// for one lifts it only if no later lock has been raised since.
+	// lockMu makes raising a lock and confirmLink's lifting of it one step
+	// each, so neither can land between the other's check and its change.
+	lockSeq atomic.Uint64
+	lockMu  sync.Mutex
+	// probe is the request confirmLink sends; nil means probeLink. A
+	// field so tests can answer it without a socket.
+	probe func(ctx context.Context, cl *whatsmeow.Client) error
+	// download fetches a message's attachment; nil means downloadMessage.
+	// A field so tests can hold a download open across a logout.
+	download func(ctx context.Context, msg *waE2E.Message) ([]byte, error)
+
+	// onLoggedOut runs once per logout, server- or user-initiated, with the
+	// account that was logged out. See OnLoggedOut. onPaired runs whenever
+	// the remembered account changes to a new one. See OnPaired.
+	onLoggedOut func(ownJID string)
+	onPaired    func(ownJID string) error
+	// pairErr is the paired hook's last refusal, "" once it accepts;
+	// reported through Status so the dashboard can show a pairing this
+	// run could not take up. Guarded by clientMu.
+	pairErr string
+	// pairMu serializes remember end to end, hook included: whatsmeow
+	// dispatches PairSuccess and Connected from separate goroutines, and
+	// a second remember for the same account must not lift the ingest
+	// pause while the first is still attaching the store.
+	pairMu sync.Mutex
+	// retryingHook is set while a goroutine is re-running a paired hook
+	// that failed, on a timer — a connection that stays up gives no other
+	// occasion to ask again.
+	retryingHook atomic.Bool
+	// logoutGen counts logouts, so a hook retry started for one pairing
+	// can tell that a logout has happened since.
+	logoutGen atomic.Uint64
+	// logoutMu runs finishLogout one logout at a time; logouts counts
+	// those in flight.
+	logoutMu sync.Mutex
+	logouts  sync.WaitGroup
+	// logoutsPending counts logouts whose slow part has not finished.
+	// PairQR refuses while it is above zero: until the client is rebuilt
+	// the current one is the logged-out one, and a pairing on it would be
+	// overwritten by the wipe and the rebuild still to come.
+	logoutsPending atomic.Int32
+
+	// recovering counts the pairing-recovery goroutines a logout has
+	// started, so a test can cancel openCtx and wait for them to stop
+	// before it touches the client the way a real pairing would.
+	recovering sync.WaitGroup
 
 	// Connection-health tracking behind Status(): the lifecycle state (one
 	// of the connState constants), when it was entered, how many times the
@@ -164,11 +243,12 @@ func Open(ctx context.Context, dataDir string, st Ingest, roots mediapath.Roots)
 	}
 
 	b := &Bridge{
-		container: container, store: st, dataDir: dataDir,
+		container: container, dataDir: dataDir,
 		mediaRoots: roots, openedAt: time.Now(), catchUpGrace: defaultCatchUpGrace,
 		diag: os.Stderr, openCtx: ctx, pairPoll: pairPollInterval,
 		avatarHTTP: &http.Client{Timeout: avatarFetchTimeout},
 	}
+	b.store = &pausedIngest{next: st, paused: b.ingestPaused.Load}
 	b.setClient(device)
 	if device.ID == nil {
 		b.setState(stUnpaired)
@@ -178,6 +258,71 @@ func Open(ctx context.Context, dataDir string, st Ingest, roots mediapath.Roots)
 	return b, nil
 }
 
+// pausedIngest is the Ingest the bridge writes through: every write is
+// dropped while paused reports true. It exists for the moment after a
+// logout — whatsmeow dispatches events from more than one goroutine, so a
+// history-sync batch can still be mid-flight when the account is wiped,
+// and without this its remaining rows would land in whatever store the
+// bridge is pointed at next. Dropping is silent by design: nothing that
+// arrives for an unpaired device is data anyone may keep.
+//
+// next is a named field, not an embedded interface, on purpose: a method
+// added to Ingest later must be written here too or the build fails, rather
+// than being promoted straight through, past the pause.
+type pausedIngest struct {
+	next   Ingest
+	paused func() bool
+}
+
+func (p *pausedIngest) UpsertChat(jid, name string, isGroup bool, lastMessageAt int64) error {
+	if p.paused() {
+		return nil
+	}
+	return p.next.UpsertChat(jid, name, isGroup, lastMessageAt)
+}
+
+func (p *pausedIngest) UpsertMessage(m store.Message) error {
+	if p.paused() {
+		return nil
+	}
+	return p.next.UpsertMessage(m)
+}
+
+func (p *pausedIngest) UpsertContact(jid, phone, pushName, fullName, businessName string) error {
+	if p.paused() {
+		return nil
+	}
+	return p.next.UpsertContact(jid, phone, pushName, fullName, businessName)
+}
+
+func (p *pausedIngest) UpsertLIDMapping(lid, pn string) error {
+	if p.paused() {
+		return nil
+	}
+	return p.next.UpsertLIDMapping(lid, pn)
+}
+
+func (p *pausedIngest) MarkRead(chatJID string, ids []string, readAt int64) error {
+	if p.paused() {
+		return nil
+	}
+	return p.next.MarkRead(chatJID, ids, readAt)
+}
+
+func (p *pausedIngest) InsertCall(id, peerJID string, ts int64, direction, status string, isVideo bool) error {
+	if p.paused() {
+		return nil
+	}
+	return p.next.InsertCall(id, peerJID, ts, direction, status, isVideo)
+}
+
+func (p *pausedIngest) FoldLIDs(resolve func(lid string) string) (store.FoldStats, error) {
+	if p.paused() {
+		return store.FoldStats{}, nil
+	}
+	return p.next.FoldLIDs(resolve)
+}
+
 // setClient builds a whatsmeow client for device, registers handleEvent on
 // it, and makes it the Bridge's current client. It is the only way a
 // client comes to exist on a Bridge, which is what guarantees every client
@@ -185,12 +330,332 @@ func Open(ctx context.Context, dataDir string, st Ingest, roots mediapath.Roots)
 // and PairQR can ever double-dispatch events.
 func (b *Bridge) setClient(device *waStore.Device) {
 	c := whatsmeow.NewClient(device, waLog.Noop)
-	c.AddEventHandler(b.handleEvent)
+	// The handler acts only while c is still the bridge's client. A client
+	// swapped out by a logout re-init keeps dispatching from its own
+	// goroutines (a late LoggedOut from the old stream, say) and must not
+	// reach the bridge's new pairing. The removal below is the tidy-up;
+	// this check is the guarantee, because the removal cannot be done
+	// here and now: whatsmeow holds its handler lock for the whole of a
+	// dispatch, setClient runs inside one (a logout's re-init), and
+	// RemoveEventHandler takes that lock — a deadlock, as whatsmeow's own
+	// doc warns.
+	id := c.AddEventHandler(func(evt any) {
+		if b.wa() != c {
+			return
+		}
+		b.handleEvent(evt)
+	})
 
 	b.clientMu.Lock()
+	old, oldID := b.client, b.handlerID
 	b.client = c
+	b.handlerID = id
 	b.handlerRegistrations++
 	b.clientMu.Unlock()
+	if old != nil {
+		go old.RemoveEventHandler(oldID)
+	}
+	if device.ID != nil {
+		b.remember(device.ID.ToNonAD().String())
+	}
+}
+
+// rememberPaired records the account the current client is paired as, if
+// any. Called on every Connected event: an in-process pairing fills in the
+// device identity on the client setClient already built, so the identity
+// known at setClient time is not the last word.
+func (b *Bridge) rememberPaired() {
+	own := b.wa().Store.ID
+	if own == nil {
+		return
+	}
+	b.remember(own.ToNonAD().String())
+}
+
+// remember stores own as the paired account and, when that is news — a
+// first pairing, or a re-pairing after a logout cleared it — runs the
+// paired hook outside the lock, so the hook may do I/O. Ingest resumes
+// only if the hook accepted the pairing: the hook is what points the
+// store at the account's file, and a write let through after it refused
+// or failed would land in whatever file is attached — the pending one.
+func (b *Bridge) remember(own string) {
+	b.pairMu.Lock()
+	defer b.pairMu.Unlock()
+	b.rememberLocked(own)
+}
+
+// rememberLocked is remember with pairMu already held.
+func (b *Bridge) rememberLocked(own string) {
+	b.clientMu.Lock()
+	changed := b.pairedJID != own
+	b.pairedJID = own
+	hook := b.onPaired
+	b.clientMu.Unlock()
+	// A hook that refused last time is asked again — at every later
+	// connect, and on a timer meanwhile (a connection that stays up
+	// offers no other occasion): its failure may have been passing (a
+	// file still held open, a disk momentarily full), and a bridge that
+	// never asked again would drop messages for as long as it ran.
+	if hook != nil && (changed || b.unservable.Load()) {
+		err := hook(own)
+		b.unservable.Store(err != nil)
+		b.clientMu.Lock()
+		b.pairErr = ""
+		if err != nil {
+			b.pairErr = err.Error()
+		}
+		b.clientMu.Unlock()
+		if err != nil {
+			// Set, not merely left alone: a run that started unpaired was
+			// never paused, and the pairing it cannot serve is about to
+			// send its history.
+			b.ingestPaused.Store(true)
+			_, _ = fmt.Fprintf(b.diag, "whatsapp: paired, but this account cannot be served yet (%v) — nothing is stored or shown until that is fixed; retried shortly\n", err)
+			b.retryHookLater(own)
+		}
+	}
+	if b.unservable.Load() {
+		return
+	}
+	b.ingestPaused.Store(false)
+}
+
+// hookRetryEvery is how often a failed paired hook is re-run while the
+// account stays unservable. A field-like var so tests need not wait.
+var hookRetryEvery = 30 * time.Second
+
+// retryHookLater re-runs remember for own on a timer until the hook
+// accepts, the account changes, or the bridge's context ends. One retrier
+// at a time.
+func (b *Bridge) retryHookLater(own string) {
+	if !b.retryingHook.CompareAndSwap(false, true) {
+		return
+	}
+	gen := b.logoutGen.Load()
+	go func() {
+		defer b.retryingHook.Store(false)
+		for b.unservable.Load() {
+			select {
+			case <-b.openCtx.Done():
+				return
+			case <-time.After(hookRetryEvery):
+			}
+			if !b.rememberIfStill(own, gen) {
+				return
+			}
+		}
+	}()
+}
+
+// rememberIfStill re-runs remember for own, unless own is no longer the
+// paired account or a logout has happened since gen. The check and the
+// hook run under pairMu, which loggedOut also takes to clear the
+// account: a logout cannot slip in between, and a retry cannot re-adopt
+// (re-create the directory of, and re-attach the store to) an account
+// WhatsApp has just unlinked. It reports whether it ran.
+func (b *Bridge) rememberIfStill(own string, gen uint64) bool {
+	b.pairMu.Lock()
+	defer b.pairMu.Unlock()
+	b.clientMu.RLock()
+	still := b.pairedJID == own
+	b.clientMu.RUnlock()
+	if !still || b.logoutGen.Load() != gen {
+		return false
+	}
+	b.rememberLocked(own)
+	return true
+}
+
+// OnPaired registers fn to run, with the account's own chat JID, whenever
+// this bridge learns it is paired as an account it was not paired as
+// before: at a pairing completed in this process, at one completed by
+// another process (`setup`) and noticed by WaitForPairing, and at a
+// re-pairing after a logout. It runs before events for that account can
+// flow — at the device load for an external pairing, at the PairSuccess
+// event for an in-process one, which whatsmeow dispatches (from the
+// pairing goroutine) before the reconnect that carries the link-time
+// sync — so what serve does in it (point the message store at the
+// account's own file) is in place for the first write. The Connected
+// event remembers the account too, as a backstop, and is a no-op when
+// nothing changed.
+//
+// A bridge opened on an already-paired device remembers that account in
+// Open, before any hook can be registered, so fn does not fire for it:
+// the caller chose that account's files at startup itself.
+//
+// fn returning an error means this run cannot serve that account; the
+// post-logout ingest pause then stays on, so nothing is written anywhere,
+// and fn is asked again — at the next connect, and on a timer meanwhile.
+func (b *Bridge) OnPaired(fn func(ownJID string) error) {
+	b.clientMu.Lock()
+	b.onPaired = fn
+	b.clientMu.Unlock()
+}
+
+// Ready reports whether WhatsApp has confirmed this device is linked and
+// the connection carrying that confirmation is still up — the one
+// condition under which stored messages may be shown to anyone. It is the
+// store guard's condition (store.Guard), asked on every read.
+//
+// It is derived from this bridge's own lifecycle state rather than from
+// whatsmeow's IsLoggedIn, which stays true across a dropped socket while
+// the auto-reconnect runs: a machine that lost its network would otherwise
+// go on serving stored messages with nothing confirming they may be read.
+func (b *Bridge) Ready() bool {
+	// An authenticated socket for an account this run cannot serve (the
+	// paired hook refused it, or its store could not be attached) is not
+	// ready either: the store is still the pending one, and reads against
+	// it would answer "no messages" for an account that has plenty.
+	return connState(b.state.Load()) == stConnected && !b.unservable.Load()
+}
+
+// OnLoggedOut registers fn to run when this bridge is logged out, whether
+// by the phone (Linked devices > Log out, arriving as a server event) or
+// by the local human (Logout). fn receives the own chat JID of the account
+// that was logged out and runs synchronously, before the bridge rebuilds
+// itself for a new pairing — so by the time anything can observe
+// "unpaired", the account's data is already gone. It is the hook serve
+// wires to the account wipe.
+func (b *Bridge) OnLoggedOut(fn func(ownJID string)) {
+	b.clientMu.Lock()
+	b.onLoggedOut = fn
+	b.clientMu.Unlock()
+}
+
+// errSessionNotCleared is what a logout returns when WhatsApp has unlinked
+// the device but session.db could not be cleared of it locally.
+var errSessionNotCleared = errors.New("logged out on WhatsApp's servers, but the local session could not be cleared — run `whatsapp-connect-mcp remove`, then `setup`, to pair again")
+
+// loggedOut is the one path every logout goes through: it takes the
+// remembered account (clearing it, so a second signal for the same logout
+// cannot wipe twice), locks reads and pauses ingest, and then, on a
+// goroutine of its own, scrubs what whatsmeow leaves behind in the session
+// store, runs the logout hook, and rebuilds the client for a fresh
+// pairing. The returned channel receives that second part's result.
+//
+// The split is what keeps a logout from stalling the process. The first
+// part is the one that matters for safety, and it is done before this
+// returns. The second can take seconds (a busy session store, a wipe
+// waiting out a read in flight), and run inline it would hold whatsmeow's
+// event dispatch, and every handler change queued behind it, for all of
+// that time. Logouts finish one at a time, in order.
+//
+// The account wipe runs whether or not the session store could be
+// cleared: WhatsApp has already unlinked the device, so its data is not
+// this machine's to keep either way. What changes on that failure is what
+// comes after — see finishLogout.
+func (b *Bridge) loggedOut() <-chan error {
+	// Under pairMu (then clientMu, the order remember takes them in), so
+	// a paired hook running now finishes before the account is cleared,
+	// and a retry queued behind this sees the logout and stops.
+	b.pairMu.Lock()
+	b.clientMu.Lock()
+	own := b.pairedJID
+	b.pairedJID = ""
+	hook := b.onLoggedOut
+	b.clientMu.Unlock()
+	b.logoutGen.Add(1)
+	b.pairMu.Unlock()
+
+	// Before anything is deleted: a history-sync batch still being
+	// written on another goroutine must find its remaining writes dropped,
+	// not landing in the store the wipe points at next.
+	b.ingestPaused.Store(true)
+	b.unservable.Store(false) // the next pairing's hook decides afresh
+	b.clientMu.Lock()
+	b.pairErr = ""
+	b.clientMu.Unlock()
+	b.lockMu.Lock() // one step against a lock being lifted concurrently
+	b.noteDisconnect("logged_out")
+	b.setState(stUnpaired)
+	b.lockMu.Unlock()
+
+	done := make(chan error, 1)
+	b.logouts.Add(1)
+	b.logoutsPending.Add(1)
+	go func() {
+		defer b.logouts.Done()
+		defer b.logoutsPending.Add(-1)
+		b.logoutMu.Lock()
+		defer b.logoutMu.Unlock()
+		done <- b.finishLogout(own, hook)
+	}()
+	return done
+}
+
+// finishLogout is loggedOut's slow part: see there.
+func (b *Bridge) finishLogout(own string, hook func(string)) error {
+	if own == "" {
+		// Nothing was paired as far as this bridge knows — a QR pairing
+		// WhatsApp refused, say: there is no account to wipe and no device
+		// row of ours to purge, and touching the session store would only
+		// ever hurt. The client is still rebuilt, so the bridge can pair
+		// again without a restart.
+		b.reinitAfterLogout()
+		return nil
+	}
+	purgeErr := b.purgeSessionLeftovers()
+	if hook != nil {
+		hook(own)
+	}
+	if purgeErr != nil {
+		// The revoked device may still be in session.db. Re-reading it
+		// would come back "paired" to a device WhatsApp has rejected — and,
+		// through the paired hook, re-create the store just wiped. So: an
+		// unsaved fresh device, no pairing wait, and an error that says
+		// what to do. Nothing reads or ingests until the human acts.
+		_, _ = fmt.Fprintln(b.diag, "whatsapp: could not clear the session store after the logout — run `whatsapp-connect-mcp remove`, then `setup`, to pair again")
+		b.setClient(b.container.NewDevice())
+		b.setState(stUnpaired)
+		return errSessionNotCleared
+	}
+	b.reinitAfterLogout()
+	return nil
+}
+
+// waitLogouts blocks until every logout started so far has finished its
+// slow part. For tests, and for Close.
+func (b *Bridge) waitLogouts() { b.logouts.Wait() }
+
+// purgeSessionLeftovers clears session.db of everything about the account
+// that was just logged out. Deleting the device row cascades through every
+// table keyed on it (keys, sessions, contacts, chat settings, app state);
+// two tables are not keyed on it and are named here on purpose: the
+// privacy tokens (one row per contact, naming them) and whatsmeow's LID
+// map, a global table of which privacy identifier belongs to which phone
+// number — both a list of who this account talked to, which is exactly
+// what a logout is meant to leave nothing of.
+//
+// It goes through its own short-lived handle rather than the container's
+// (which whatsmeow keeps private): both are WAL connections to the same
+// file with a busy timeout, and every statement is idempotent against
+// whatsmeow's own concurrent delete. Doing this synchronously also settles
+// a race the server-side logout otherwise has — whatsmeow deletes the
+// device row on another goroutine, and a re-init that read it first would
+// come back paired to a device WhatsApp has already rejected.
+func (b *Bridge) purgeSessionLeftovers() error {
+	path := filepath.ToSlash(filepath.Join(b.dataDir, "session.db"))
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	for _, stmt := range []string{
+		`DELETE FROM whatsmeow_device`,
+		`DELETE FROM whatsmeow_privacy_tokens`,
+		`DELETE FROM whatsmeow_lid_map`,
+	} {
+		if _, err := tx.Exec(stmt); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // wa returns the current whatsmeow client. Callers use it for one
@@ -214,7 +679,11 @@ func (b *Bridge) reinitAfterLogout() {
 	}
 	b.setClient(device)
 	b.setState(stUnpaired)
-	go b.recoverPairing()
+	b.recovering.Add(1)
+	go func() {
+		defer b.recovering.Done()
+		b.recoverPairing()
+	}()
 }
 
 // recoverPairing waits (for the process lifetime, if need be) for a new
@@ -227,14 +696,36 @@ func (b *Bridge) recoverPairing() {
 		}
 		return
 	}
-	if err := b.Connect(b.openCtx); err != nil {
-		_, _ = fmt.Fprintf(b.diag, "whatsapp: reconnect after re-pairing failed: %v\n", err)
+	// Retried, with a doubling delay: the first attempt routinely lands on
+	// the still-unauthenticated pairing socket (errPairingSocketOpen), and
+	// whatsmeow's own post-pairing reconnect is a single try that nothing
+	// else backs up. This is the only connect driver after a logout.
+	delay := reconnectRetryFirst
+	for {
+		err := b.Connect(b.openCtx)
+		if err == nil {
+			return
+		}
+		_, _ = fmt.Fprintf(b.diag, "whatsapp: reconnect after re-pairing failed: %v — retrying in %s\n", err, delay)
+		select {
+		case <-b.openCtx.Done():
+			return
+		case <-time.After(delay):
+		}
+		delay = min(2*delay, reconnectRetryCap)
 	}
 }
+
+// Backoff for recoverPairing's connect attempts.
+const (
+	reconnectRetryFirst = 5 * time.Second
+	reconnectRetryCap   = time.Minute
+)
 
 // Close disconnects the client, if connected, and closes the underlying
 // session database.
 func (b *Bridge) Close() error {
+	b.waitLogouts() // a wipe in flight still needs the session store
 	b.wa().Disconnect()
 	if err := b.container.Close(); err != nil {
 		return fmt.Errorf("close session store: %w", err)
@@ -364,6 +855,9 @@ func (b *Bridge) WaitForPairing(ctx context.Context) error {
 // cancelled. Must be called before Connect, and only when NeedsPairing is
 // true.
 func (b *Bridge) PairQR(ctx context.Context, show func(code string)) error {
+	if b.logoutsPending.Load() > 0 {
+		return errLogoutFinishing
+	}
 	b.setState(stConnecting)
 	cl := b.wa()
 
@@ -402,8 +896,13 @@ func (b *Bridge) Connect(ctx context.Context) error {
 // connectErr maps a ConnectContext error for Connect and its tests, and
 // settles the state the attempt leaves behind. Success keeps stConnecting
 // for the Connected event to advance; already-connected is success too,
-// landing in stConnected directly because no Connected event will re-fire
-// for us. Anything else classifies through waErr and lands in stOffline:
+// and lands in stConnected directly only when that socket has already
+// authenticated (no Connected event will re-fire for it). An
+// already-connected socket that has not — the pre-login socket a QR
+// pairing is still using when the pairing poller races it — stays in
+// stConnecting: whatsmeow drops that socket and reconnects, and the
+// Connected event on the new one is the confirmation Ready waits for.
+// Anything else classifies through waErr and lands in stOffline:
 // no connection ever existed, so whatsmeow has nothing to auto-reconnect,
 // and a status that kept saying "connecting" would be a lie the dashboard
 // shows for as long as the process lives (the login-time race where the
@@ -413,12 +912,29 @@ func (b *Bridge) connectErr(err error) error {
 	case err == nil:
 		return nil
 	case errors.Is(err, whatsmeow.ErrAlreadyConnected):
-		b.setState(stConnected)
-		return nil
+		// An authenticated socket that the keepalives have stopped
+		// vouching for is not confirmed either: whatsmeow's IsLoggedIn
+		// stays true on a dead socket, which is the whole reason the
+		// keepalive lock exists. It lifts when a ping answers.
+		if b.wa().IsLoggedIn() && !b.keepAliveLocked.Load() {
+			b.setState(stConnected)
+			return nil
+		}
+		// The socket is the pre-login one a QR pairing is still using.
+		// whatsmeow drops it and reconnects on its own once pairing lands;
+		// if that reconnect fails nothing else would ever try again, so
+		// this is reported as a retryable failure — serve's connect loop
+		// keeps calling until a Connect finds an authenticated socket.
+		return errPairingSocketOpen
 	}
 	b.setState(stOffline)
 	return b.waErr("connect", err)
 }
+
+// errPairingSocketOpen is Connect's answer while the unauthenticated
+// pairing socket is still up: not a failure of anything, and not a success
+// either — try again shortly.
+var errPairingSocketOpen = errors.New("connect: the pairing connection is still open and not yet logged in — retrying")
 
 // Logout unlinks this device from the account on WhatsApp's servers — the
 // same operation as removing it under Linked devices on the phone — then
@@ -430,15 +946,43 @@ func (b *Bridge) Logout(ctx context.Context) error {
 		return errors.New("log out: this install is not paired")
 	}
 	if err := b.wa().Logout(ctx); err != nil {
-		return b.waErr("log out", err)
+		// whatsmeow's Logout is two steps: the unlink request, then the
+		// local device delete. A failure in the first means nothing
+		// changed anywhere; a failure in the second means WhatsApp has
+		// already unlinked this device — it is logged out, whatever the
+		// local store says — so the logout must be seen through here
+		// rather than reported as if it had not happened: loggedOut's own
+		// purge deletes the device row the failed step did not. whatsmeow
+		// exports no sentinel for either step, so the first is recognised
+		// by its sentinels-before-sending and its wording, and anything
+		// else is taken as "unlinked": the direction in which a wrong
+		// guess costs data on this machine, never data left behind.
+		if errors.Is(err, whatsmeow.ErrNotLoggedIn) || errors.Is(err, whatsmeow.ErrClientIsNil) ||
+			strings.Contains(err.Error(), "sending logout request") || strings.Contains(err.Error(), "Messenger") {
+			return b.waErr("log out", err)
+		}
+		_, _ = fmt.Fprintln(b.diag, "whatsapp: unlinked on WhatsApp's servers, but the local session delete failed — finishing the logout locally")
 	}
-	// whatsmeow has deleted the device store; rebuild on a fresh unpaired
-	// client so the same *Bridge can pair again without a restart.
-	b.noteDisconnect("logged_out")
-	b.setState(stUnpaired)
-	b.reinitAfterLogout()
-	return nil
+	// whatsmeow has deleted the device store; loggedOut wipes the account
+	// and rebuilds on a fresh unpaired client so the same *Bridge can pair
+	// again without a restart. Reads are locked once it returns; the wipe
+	// is waited for, within a bound, so the caller can report its result.
+	select {
+	case err := <-b.loggedOut():
+		return err
+	case <-ctx.Done():
+		return fmt.Errorf("log out: logged out and reads locked; the wipe is still finishing in the background: %w", ctx.Err())
+	case <-time.After(logoutWaitMax):
+		return errors.New("log out: logged out and reads locked; the wipe is still finishing in the background")
+	}
 }
+
+// errLogoutFinishing is PairQR's answer while a logout is still deleting
+// the previous account's data.
+var errLogoutFinishing = errors.New("start pairing: the last logout is still finishing — try again in a moment")
+
+// logoutWaitMax bounds how long Logout waits for the wipe to finish.
+const logoutWaitMax = time.Minute
 
 // Blocklist returns the JIDs the paired account has blocked, fetched live.
 func (b *Bridge) Blocklist(ctx context.Context) ([]string, error) {
@@ -558,11 +1102,29 @@ func (b *Bridge) DownloadMedia(ctx context.Context, ref []byte, destDir, filenam
 		return "", err
 	}
 
-	data, err := b.downloadMessage(ctx, &msg)
+	// The fetch is over HTTP and does not depend on the socket, so a
+	// logout can land while it runs, and its wipe can delete destDir
+	// meanwhile. The file is written only if no logout has happened since
+	// the download started, under logoutMu, which the wipe holds: a logout
+	// after the check waits for the write and then deletes the file with
+	// the rest, and one before it is seen here. Otherwise the logged-out
+	// account's media would be written back after the wipe reported
+	// success, in a directory nothing revisits.
+	gen := b.logoutGen.Load()
+	download := b.download
+	if download == nil {
+		download = b.downloadMessage
+	}
+	data, err := download(ctx, &msg)
 	if err != nil {
 		return "", b.waErr("download media", err)
 	}
 
+	b.logoutMu.Lock()
+	defer b.logoutMu.Unlock()
+	if b.logoutGen.Load() != gen {
+		return "", store.ErrLocked
+	}
 	if err := os.MkdirAll(destDir, 0o700); err != nil {
 		return "", fileErr("create media directory", err)
 	}

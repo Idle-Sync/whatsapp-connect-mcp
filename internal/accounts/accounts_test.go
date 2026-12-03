@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The directory name is the number, so re-pairing the same number lands
@@ -167,5 +168,125 @@ func TestCurrentIgnoresAnUninitialisedSession(t *testing.T) {
 	got, err := Current(dir)
 	if err != nil || got != "" {
 		t.Fatalf("Current = %q, %v; want empty and no error", got, err)
+	}
+}
+
+// A logout wipes what the account received — messages, media, snapshots —
+// and what would act for it later — scheduled sends, session trust grants
+// — and keeps the human's settings. Anything absent is skipped rather than
+// failed.
+func TestWipeDeletesReceivedDataAndKeepsSettings(t *testing.T) {
+	dir := t.TempDir()
+	p, err := For(dir, "918100466743@s.whatsapp.net")
+	if err != nil {
+		t.Fatalf("For: %v", err)
+	}
+	for _, name := range []string{"messages.db", "messages.db-wal", "messages.db-shm", "account.json", "schedules.json", "session-trust"} {
+		if err := os.WriteFile(filepath.Join(p.Dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatalf("seed %s: %v", name, err)
+		}
+	}
+	for _, sub := range []string{filepath.Join("media", "1@s.whatsapp.net"), "backups"} {
+		if err := os.MkdirAll(filepath.Join(p.Dir, sub), 0o700); err != nil {
+			t.Fatalf("seed %s: %v", sub, err)
+		}
+		if err := os.WriteFile(filepath.Join(p.Dir, sub, "f"), []byte("x"), 0o600); err != nil {
+			t.Fatalf("seed %s/f: %v", sub, err)
+		}
+	}
+
+	removed, err := Wipe(p)
+	if err != nil {
+		t.Fatalf("Wipe: %v", err)
+	}
+	want := []string{"messages.db", "messages.db-wal", "messages.db-shm", "media", "backups", "schedules.json", "session-trust"}
+	if strings.Join(removed, ",") != strings.Join(want, ",") {
+		t.Fatalf("removed = %v, want %v", removed, want)
+	}
+	for _, gone := range want {
+		if _, err := os.Lstat(filepath.Join(p.Dir, gone)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s survives the wipe (stat err = %v)", gone, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(p.Dir, "account.json")); err != nil {
+		t.Errorf("account.json did not survive the wipe: %v", err)
+	}
+
+	// Nothing left to wipe is not an error.
+	if removed, err := Wipe(p); err != nil || len(removed) != 0 {
+		t.Fatalf("second Wipe = %v, %v; want nothing removed and no error", removed, err)
+	}
+}
+
+// A path the wipe cannot delete must not stop it: the media and the
+// backup snapshots (full copies of the message database) are removed even
+// when messages.db is stuck, and the error names what was not.
+func TestWipeKeepsGoingPastAFailure(t *testing.T) {
+	prevWait, prevEvery, prevFile := removeWait, removeRetryEvery, removeFile
+	removeWait, removeRetryEvery = 100*time.Millisecond, 10*time.Millisecond
+	stuck := errors.New("sharing violation")
+	removeFile = func(path string) error {
+		if filepath.Base(path) == "messages.db" {
+			return stuck // held open by a read still in flight
+		}
+		return os.Remove(path)
+	}
+	t.Cleanup(func() { removeWait, removeRetryEvery, removeFile = prevWait, prevEvery, prevFile })
+
+	dir := t.TempDir()
+	p, err := For(dir, "918100466743@s.whatsapp.net")
+	if err != nil {
+		t.Fatalf("For: %v", err)
+	}
+	if err := os.WriteFile(p.Messages(), []byte("x"), 0o600); err != nil {
+		t.Fatalf("seed messages.db: %v", err)
+	}
+	for _, sub := range []string{"media", "backups"} {
+		if err := os.MkdirAll(filepath.Join(p.Dir, sub), 0o700); err != nil {
+			t.Fatalf("seed %s: %v", sub, err)
+		}
+		if err := os.WriteFile(filepath.Join(p.Dir, sub, "f"), []byte("x"), 0o600); err != nil {
+			t.Fatalf("seed %s/f: %v", sub, err)
+		}
+	}
+
+	removed, err := Wipe(p)
+	if !errors.Is(err, stuck) || !strings.Contains(err.Error(), "wipe messages.db") {
+		t.Fatalf("Wipe error = %v, want one naming messages.db", err)
+	}
+	if strings.Join(removed, ",") != "media,backups" {
+		t.Fatalf("removed = %v, want media and backups despite the stuck database", removed)
+	}
+	for _, gone := range []string{p.Media(), p.Backups()} {
+		if _, err := os.Lstat(gone); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s survives a wipe that hit a stuck messages.db (stat err = %v)", filepath.Base(gone), err)
+		}
+	}
+}
+
+// One deadline covers the whole wipe, and a path reached after it has
+// passed still gets one attempt rather than being skipped.
+func TestRemoveRetryingTriesOnceAfterTheDeadline(t *testing.T) {
+	calls := 0
+	err := removeRetrying(func(string) error { calls++; return nil }, "p", time.Now().Add(-time.Second))
+	if err != nil || calls != 1 {
+		t.Fatalf("err %v, calls %d; want one successful attempt", err, calls)
+	}
+	stuck := errors.New("busy")
+	calls = 0
+	start := time.Now()
+	err = removeRetrying(func(string) error { calls++; return stuck }, "p", time.Now().Add(50*time.Millisecond))
+	if !errors.Is(err, stuck) || calls < 2 || time.Since(start) > time.Second {
+		t.Fatalf("err %v, calls %d after %v; want retries until the deadline, then the last error", err, calls, time.Since(start))
+	}
+}
+
+// A zero or relative Paths is refused rather than resolved against the
+// working directory.
+func TestWipeRefusesAnEmptyOrRelativeDir(t *testing.T) {
+	for _, dir := range []string{"", "accounts/1"} {
+		if removed, err := Wipe(Paths{Dir: dir}); err == nil || len(removed) != 0 {
+			t.Errorf("Wipe(%q) = %v, %v; want a refusal", dir, removed, err)
+		}
 	}
 }

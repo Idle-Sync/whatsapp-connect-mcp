@@ -64,6 +64,7 @@ type fakeStore struct {
 
 	latestRowIDRet int64
 	latestRowIDErr error
+	generation     string
 
 	afterRowIDCalls      int
 	afterRowIDArg        int64
@@ -153,6 +154,17 @@ func (f *fakeStore) MediaMessageIDs(_ string, before, after int64, kind string, 
 
 func (f *fakeStore) LatestRowID() (int64, error) {
 	return f.latestRowIDRet, f.latestRowIDErr
+}
+
+// generation is what Generation answers; empty means "g1", the stamp the
+// poll tests assert on.
+func (f *fakeStore) Readable() error { return nil }
+
+func (f *fakeStore) Generation() (string, error) {
+	if f.generation == "" {
+		return "g1", nil
+	}
+	return f.generation, nil
 }
 
 func (f *fakeStore) MessagesAfterRowID(chatJID string, afterRowID int64, includeOwn bool, _ int) ([]store.MessageRow, int64, error) {
@@ -641,7 +653,7 @@ func TestDownloadMediaWritesUnderDataDirAndPathIsOutsideBanner(t *testing.T) {
 
 	st := &fakeStore{mediaRef: []byte("ref-bytes"), mediaFilename: "photo.jpg", mediaKind: "image"}
 	live := &fakeLive{downloadPath: wantPath}
-	d := &toolDeps{st: st, live: live, mediaDir: dataDir}
+	d := &toolDeps{st: st, live: live, mediaDir: func() string { return dataDir }}
 
 	result, _, err := d.downloadMedia(context.Background(), nil, downloadMediaInput{
 		ChatJID: "chat123@s.whatsapp.net", MessageID: "m1",
@@ -690,7 +702,7 @@ func TestDownloadMediaEmptyMediaFilenameStillDownloads(t *testing.T) {
 
 	st := &fakeStore{mediaRef: []byte("ref-bytes"), mediaFilename: "", mediaKind: "image"}
 	live := &fakeLive{downloadPath: wantPath}
-	d := &toolDeps{st: st, live: live, mediaDir: dataDir}
+	d := &toolDeps{st: st, live: live, mediaDir: func() string { return dataDir }}
 
 	result, _, err := d.downloadMedia(context.Background(), nil, downloadMediaInput{
 		ChatJID: "chat123@s.whatsapp.net", MessageID: "m1",
@@ -715,7 +727,7 @@ func TestDownloadMediaTwoMessagesInSameChatDoNotCollide(t *testing.T) {
 	dataDir := t.TempDir()
 	st := &fakeStore{mediaRef: []byte("ref"), mediaFilename: "IMG_0001.jpg", mediaKind: "image"}
 	live := &fakeLive{}
-	d := &toolDeps{st: st, live: live, mediaDir: dataDir}
+	d := &toolDeps{st: st, live: live, mediaDir: func() string { return dataDir }}
 
 	if _, _, err := d.downloadMedia(context.Background(), nil, downloadMediaInput{
 		ChatJID: "chat@s.whatsapp.net", MessageID: "m1",
@@ -743,7 +755,7 @@ func TestDownloadMediaSanitizesJIDForFilesystemUse(t *testing.T) {
 	dataDir := t.TempDir()
 	st := &fakeStore{mediaRef: []byte("ref"), mediaFilename: "note.opus", mediaKind: "voice"}
 	live := &fakeLive{downloadPath: filepath.Join(dataDir, "media", "5511999_12@s.whatsapp.net", "note.opus")}
-	d := &toolDeps{st: st, live: live, mediaDir: dataDir}
+	d := &toolDeps{st: st, live: live, mediaDir: func() string { return dataDir }}
 
 	_, _, err := d.downloadMedia(context.Background(), nil, downloadMediaInput{
 		ChatJID: "5511999:12@s.whatsapp.net", MessageID: "m1",
@@ -762,7 +774,7 @@ func TestDownloadMediaSanitizesJIDForFilesystemUse(t *testing.T) {
 func TestDownloadMediaRejectsPathTraversalInChatJID(t *testing.T) {
 	dataDir := t.TempDir()
 	st := &fakeStore{mediaRef: []byte("ref"), mediaFilename: "f.jpg", mediaKind: "image"}
-	d := &toolDeps{st: st, live: &fakeLive{}, mediaDir: dataDir}
+	d := &toolDeps{st: st, live: &fakeLive{}, mediaDir: func() string { return dataDir }}
 
 	_, _, err := d.downloadMedia(context.Background(), nil, downloadMediaInput{
 		ChatJID: "../../etc", MessageID: "m1",
@@ -784,7 +796,7 @@ func TestDownloadMediaNeutralizesTraversalFilename(t *testing.T) {
 
 	st := &fakeStore{mediaRef: []byte("ref"), mediaFilename: "../../../../evil.sh", mediaKind: "document"}
 	live := &fakeLive{downloadPath: wantPath}
-	d := &toolDeps{st: st, live: live, mediaDir: dataDir}
+	d := &toolDeps{st: st, live: live, mediaDir: func() string { return dataDir }}
 
 	result, _, err := d.downloadMedia(context.Background(), nil, downloadMediaInput{
 		ChatJID: "chat@s.whatsapp.net", MessageID: "m1",
@@ -814,7 +826,7 @@ func TestDownloadMediaBatchIDs(t *testing.T) {
 	dataDir := t.TempDir()
 	st := &fakeStore{mediaRef: []byte("ref"), mediaFilename: "", mediaKind: "image"}
 	live := &fakeLive{}
-	d := &toolDeps{st: st, live: live, mediaDir: dataDir}
+	d := &toolDeps{st: st, live: live, mediaDir: func() string { return dataDir }}
 
 	result, _, err := d.downloadMedia(context.Background(), nil, downloadMediaInput{
 		ChatJID: "chat@s.whatsapp.net", MessageIDs: []string{"m1", "m2"},
@@ -838,7 +850,7 @@ func TestDownloadMediaBatchContinuesPastFailure(t *testing.T) {
 	dataDir := t.TempDir()
 	st := &fakeStore{mediaRef: []byte("ref"), mediaFilename: "", mediaKind: "image"}
 	live := &fakeLive{downloadErrByName: map[string]error{"m1.jpg": errors.New("download media: WhatsApp request failed")}}
-	d := &toolDeps{st: st, live: live, mediaDir: dataDir}
+	d := &toolDeps{st: st, live: live, mediaDir: func() string { return dataDir }}
 
 	result, _, err := d.downloadMedia(context.Background(), nil, downloadMediaInput{
 		ChatJID: "chat@s.whatsapp.net", MessageIDs: []string{"m1", "m2"},
@@ -865,7 +877,7 @@ func TestDownloadMediaWindowForm(t *testing.T) {
 	dataDir := t.TempDir()
 	st := &fakeStore{mediaRef: []byte("ref"), mediaFilename: "", mediaKind: "image", mediaIDsRet: []string{"m9", "m8"}}
 	live := &fakeLive{}
-	d := &toolDeps{st: st, live: live, mediaDir: dataDir, now: fixedNow}
+	d := &toolDeps{st: st, live: live, mediaDir: func() string { return dataDir }, now: fixedNow}
 
 	result, _, err := d.downloadMedia(context.Background(), nil, downloadMediaInput{
 		ChatJID: "chat@s.whatsapp.net", Window: "yesterday", TZ: "Asia/Kolkata", Kind: "image",
@@ -892,7 +904,7 @@ func TestDownloadMediaWindowForm(t *testing.T) {
 
 func TestDownloadMediaWindowFormNoMatches(t *testing.T) {
 	st := &fakeStore{mediaIDsRet: nil}
-	d := &toolDeps{st: st, live: &fakeLive{}, mediaDir: t.TempDir(), now: fixedNow}
+	d := &toolDeps{st: st, live: &fakeLive{}, mediaDir: func() string { return t.TempDir() }, now: fixedNow}
 
 	result, _, err := d.downloadMedia(context.Background(), nil, downloadMediaInput{
 		ChatJID: "chat@s.whatsapp.net", Window: "yesterday",
@@ -906,7 +918,7 @@ func TestDownloadMediaWindowFormNoMatches(t *testing.T) {
 }
 
 func TestDownloadMediaSelectorValidation(t *testing.T) {
-	d := &toolDeps{st: &fakeStore{}, live: &fakeLive{}, mediaDir: t.TempDir()}
+	d := &toolDeps{st: &fakeStore{}, live: &fakeLive{}, mediaDir: func() string { return t.TempDir() }}
 
 	for name, in := range map[string]downloadMediaInput{
 		"id and ids":    {ChatJID: "c@s.whatsapp.net", MessageID: "m1", MessageIDs: []string{"m2"}},
@@ -923,7 +935,7 @@ func TestDoctorResultIsNotBannerWrapped(t *testing.T) {
 	dataDir := t.TempDir()
 	st := &fakeStore{}
 	env := DoctorEnv{Home: dataDir, BinaryPath: filepath.Join(dataDir, "bin"), LoggedIn: func() bool { return false }, FeedbackToken: noGitHubLogin}
-	d := &toolDeps{st: st, live: &fakeLive{}, mediaDir: dataDir, doctorEnv: env}
+	d := &toolDeps{st: st, live: &fakeLive{}, mediaDir: func() string { return dataDir }, doctorEnv: env}
 
 	result, _, err := d.doctor(context.Background(), nil, struct{}{})
 	if err != nil {
@@ -942,7 +954,7 @@ func TestDoctorResultIsNotBannerWrapped(t *testing.T) {
 func TestDoctorPropagatesDatabaseIntegrityFailure(t *testing.T) {
 	dataDir := t.TempDir()
 	st := &fakeStore{quickCheckErr: errors.New("corrupt")}
-	d := &toolDeps{st: st, live: &fakeLive{}, mediaDir: dataDir, doctorEnv: DoctorEnv{Home: dataDir, BinaryPath: filepath.Join(dataDir, "bin"), FeedbackToken: noGitHubLogin}}
+	d := &toolDeps{st: st, live: &fakeLive{}, mediaDir: func() string { return dataDir }, doctorEnv: DoctorEnv{Home: dataDir, BinaryPath: filepath.Join(dataDir, "bin"), FeedbackToken: noGitHubLogin}}
 
 	result, _, err := d.doctor(context.Background(), nil, struct{}{})
 	if err != nil {
@@ -999,7 +1011,7 @@ func TestRegisterReadToolsBuildsAllElevenSchemasWithoutPanicking(t *testing.T) {
 	// schema. Exercising the full registration path (rather than only the
 	// handler methods, as the other tests in this file do) is what would
 	// catch a struct tag or type mistake in any of the eleven tools.
-	server := New(&fakeStore{}, nil, &fakeLive{}, nil, nil, t.TempDir(), DoctorEnv{}, nil)
+	server := New(&fakeStore{}, nil, &fakeLive{}, nil, nil, func() string { return t.TempDir() }, DoctorEnv{}, nil)
 	if server == nil {
 		t.Fatal("New() returned a nil server")
 	}
@@ -1025,7 +1037,7 @@ func resultText(t *testing.T, result *mcp.CallToolResult) string {
 func TestStoreBackedReadsWaitForCatchUp(t *testing.T) {
 	st := &fakeStore{chatOK: true, lastInteractionOK: true, mediaRef: []byte("r"), mediaKind: "image"}
 	live := &fakeLive{}
-	d := &toolDeps{st: st, live: live, mediaDir: t.TempDir()}
+	d := &toolDeps{st: st, live: live, mediaDir: func() string { return t.TempDir() }}
 	ctx := context.Background()
 
 	handlers := map[string]func(){
@@ -1064,7 +1076,7 @@ func TestPollNewMessagesBootstrapReturnsWatermarkOnly(t *testing.T) {
 	}
 
 	text := resultText(t, result)
-	if !strings.Contains(text, "next_cursor: 41") {
+	if !strings.Contains(text, "next_cursor: g1:41") {
 		t.Fatalf("bootstrap result = %q, want the current watermark as next_cursor", text)
 	}
 	if st.afterRowIDCalls != 0 {
@@ -1077,6 +1089,7 @@ func TestPollNewMessagesBootstrapReturnsWatermarkOnly(t *testing.T) {
 
 func TestPollNewMessagesReturnsRowsAfterCursor(t *testing.T) {
 	st := &fakeStore{
+		latestRowIDRet: 1 << 30, // the cursors below are all live ones
 		afterRowsRet: []store.MessageRow{
 			{ChatJID: "c@g.us", ID: "N1", SenderName: "Alice", TS: 900, Kind: "text", Text: "hello"},
 		},
@@ -1084,7 +1097,7 @@ func TestPollNewMessagesReturnsRowsAfterCursor(t *testing.T) {
 	}
 	d := &toolDeps{st: st, live: &fakeLive{}}
 
-	result, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "41"})
+	result, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "g1:41"})
 	if err != nil {
 		t.Fatalf("pollNewMessages() error = %v", err)
 	}
@@ -1097,7 +1110,7 @@ func TestPollNewMessagesReturnsRowsAfterCursor(t *testing.T) {
 	if closeIdx == -1 || !strings.Contains(text[:closeIdx], "hello") {
 		t.Fatalf("result = %q, want the message row inside the banner", text)
 	}
-	nextIdx := strings.Index(text, "next_cursor: 57")
+	nextIdx := strings.Index(text, "next_cursor: g1:57")
 	if nextIdx == -1 || nextIdx < closeIdx {
 		t.Fatalf("result = %q, want next_cursor 57 outside (after) the banner", text)
 	}
@@ -1115,30 +1128,31 @@ func TestPollNewMessagesRejectsBadCursor(t *testing.T) {
 // With a timeout, the handler keeps checking until rows appear.
 func TestPollNewMessagesLongPollReleasesOnArrival(t *testing.T) {
 	st := &fakeStore{
+		latestRowIDRet:      1 << 30,
 		afterRowsEmptyCalls: 2, // empty twice, then the message "arrives"
 		afterRowsRet:        []store.MessageRow{{ChatJID: "c@g.us", ID: "N2", SenderName: "Bob", TS: 901, Kind: "text", Text: "finally"}},
 		afterRowsNext:       88,
 	}
 	d := &toolDeps{st: st, live: &fakeLive{}, pollEvery: 10 * time.Millisecond}
 
-	result, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "41", TimeoutSeconds: 5})
+	result, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "g1:41", TimeoutSeconds: 5})
 	if err != nil {
 		t.Fatalf("pollNewMessages() error = %v", err)
 	}
 	if st.afterRowIDCalls < 3 {
 		t.Fatalf("store queried %d times, want at least 3 (two empty checks, then the arrival)", st.afterRowIDCalls)
 	}
-	if !strings.Contains(resultText(t, result), "next_cursor: 88") {
+	if !strings.Contains(resultText(t, result), "next_cursor: g1:88") {
 		t.Fatalf("result = %q, want the advanced cursor", resultText(t, result))
 	}
 }
 
 func TestPollNewMessagesLongPollTimesOutEmpty(t *testing.T) {
-	st := &fakeStore{afterRowsEmptyCalls: 1 << 30}
+	st := &fakeStore{afterRowsEmptyCalls: 1 << 30, latestRowIDRet: 1 << 30}
 	d := &toolDeps{st: st, live: &fakeLive{}, pollEvery: 10 * time.Millisecond}
 
 	start := time.Now()
-	result, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "41", TimeoutSeconds: 1})
+	result, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "g1:41", TimeoutSeconds: 1})
 	if err != nil {
 		t.Fatalf("pollNewMessages() error = %v", err)
 	}
@@ -1146,17 +1160,17 @@ func TestPollNewMessagesLongPollTimesOutEmpty(t *testing.T) {
 		t.Fatalf("long poll returned after %v, want ~1s", elapsed)
 	}
 	text := resultText(t, result)
-	if !strings.Contains(text, "no new messages") || !strings.Contains(text, "next_cursor: 41") {
+	if !strings.Contains(text, "no new messages") || !strings.Contains(text, "next_cursor: g1:41") {
 		t.Fatalf("timeout result = %q, want a no-new-messages notice with the unchanged cursor", text)
 	}
 }
 
 func TestPollNewMessagesPassesFiltersThrough(t *testing.T) {
-	st := &fakeStore{}
+	st := &fakeStore{latestRowIDRet: 1 << 30}
 	d := &toolDeps{st: st, live: &fakeLive{}}
 
 	_, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{
-		Cursor: "41", ChatJID: "team@g.us", IncludeOwn: true,
+		Cursor: "g1:41", ChatJID: "team@g.us", IncludeOwn: true,
 	})
 	if err != nil {
 		t.Fatalf("pollNewMessages() error = %v", err)
@@ -1252,14 +1266,14 @@ func TestPollNewMessagesTailMode(t *testing.T) {
 		t.Fatalf("MessagesAfterRowID cursor = %d, want the tail watermark 30", st.afterRowIDArg)
 	}
 	text := resultText(t, result)
-	if !strings.Contains(text, "recent") || !strings.Contains(text, "next_cursor: 33") {
+	if !strings.Contains(text, "recent") || !strings.Contains(text, "next_cursor: g1:33") {
 		t.Fatalf("tail result = %q, want the rows and the advanced cursor", text)
 	}
 }
 
 func TestPollNewMessagesTailConflictsWithCursor(t *testing.T) {
 	d := &toolDeps{st: &fakeStore{}, live: &fakeLive{}}
-	_, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Tail: 5, Cursor: "41"})
+	_, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Tail: 5, Cursor: "g1:41"})
 	if err == nil {
 		t.Fatal("tail combined with cursor should be rejected")
 	}
@@ -1284,6 +1298,46 @@ func TestListMessagesRendersTimestampsInRequestedTZ(t *testing.T) {
 	}
 }
 
+// Cursors carry the store's generation, so one issued against a database
+// that has since been wiped and re-created (a logout, then a re-pairing)
+// is refused rather than replayed against row ids that mean something
+// else now. A bare row id — the pre-generation cursor form — still works.
+func TestPollNewMessagesCursorsCarryTheStoreGeneration(t *testing.T) {
+	st := &fakeStore{latestRowIDRet: 41, generation: "g1"}
+	d := &toolDeps{st: st, live: &fakeLive{}}
+
+	result, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{})
+	if err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	if text := resultText(t, result); !strings.Contains(text, "next_cursor: g1:41") {
+		t.Fatalf("bootstrap result = %q, want a generation-stamped cursor", text)
+	}
+
+	_, _, err = d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "g0:48213"})
+	if err == nil || !strings.Contains(err.Error(), "stale cursor") {
+		t.Fatalf("cursor from another generation: err = %v, want a stale-cursor error", err)
+	}
+	if st.afterRowIDCalls != 0 {
+		t.Fatal("a stale cursor must be refused before any message query")
+	}
+
+	result, _, err = d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "g1:41"})
+	if err != nil {
+		t.Fatalf("live cursor: %v", err)
+	}
+	if text := resultText(t, result); !strings.Contains(text, "next_cursor: g1:41") {
+		t.Fatalf("live cursor result = %q, want the stamped cursor echoed back", text)
+	}
+
+	// A bare row id — the pre-generation form — cannot be checked against
+	// the store, so it is refused once rather than replayed blind.
+	_, _, err = d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "41"})
+	if err == nil || !strings.Contains(err.Error(), "cursor format changed") {
+		t.Fatalf("unstamped cursor: err = %v, want the format-changed error", err)
+	}
+}
+
 // A template's header image is saved as an image, not by the row's kind.
 func TestAttachmentKindPrefersTheReference(t *testing.T) {
 	if attachmentKind("image", "template") != "image" || attachmentKind("", "document") != "document" {
@@ -1295,4 +1349,25 @@ func TestAttachmentKindPrefersTheReference(t *testing.T) {
 // so these tests never depend on the machine's own gh login.
 func noGitHubLogin(context.Context, string) (string, error) {
 	return "", feedback.ErrNoCredentials
+}
+
+// swapMidPollStore answers the first poll with nothing and then has a
+// different database attached, as a wipe and re-pairing mid-poll would.
+type swapMidPollStore struct{ *fakeStore }
+
+func (s swapMidPollStore) MessagesAfterRowID(chatJID string, afterRowID int64, includeOwn bool, limit int) ([]store.MessageRow, int64, error) {
+	rows, next, err := s.fakeStore.MessagesAfterRowID(chatJID, afterRowID, includeOwn, limit)
+	s.generation = "g2"
+	return rows, next, err
+}
+
+// A long poll whose database is replaced mid-wait answers the stale-cursor
+// error instead of "no new messages" under the old generation.
+func TestPollNoticesTheStoreReplacedMidPoll(t *testing.T) {
+	st := swapMidPollStore{&fakeStore{generation: "g1", afterRowsEmptyCalls: 5}}
+	d := &toolDeps{st: st, live: &fakeLive{}, pollEvery: time.Millisecond}
+	_, _, err := d.pollNewMessages(context.Background(), nil, pollNewMessagesInput{Cursor: "g1:5000", TimeoutSeconds: 1})
+	if err == nil || !strings.Contains(err.Error(), "stale cursor") {
+		t.Fatalf("err = %v, want the stale-cursor error", err)
+	}
 }

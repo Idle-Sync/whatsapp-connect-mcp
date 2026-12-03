@@ -294,6 +294,16 @@ func (g *Gate) Drafts() []DraftInfo {
 	return out
 }
 
+// ClearDrafts discards every pending draft. It runs at a logout: a draft's
+// preview names a contact and quotes the text to be sent, for an account
+// that is no longer linked.
+func (g *Gate) ClearDrafts() {
+	g.mu.Lock()
+	g.drafts = make(map[string]*draftEntry)
+	g.order = nil
+	g.mu.Unlock()
+}
+
 // Approve commits a pending draft on the human's direct say-so: the
 // stored preview is exactly what they read, so no content re-match is
 // needed. Same critical section as commit — claim the draft, take a

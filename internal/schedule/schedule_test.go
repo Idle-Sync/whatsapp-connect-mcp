@@ -296,3 +296,109 @@ func TestStoreDelivererConsultsContentValidator(t *testing.T) {
 		t.Fatalf("Validate = %v, want the content validator's error", err)
 	}
 }
+
+// Clear empties the set and the file behind it, and wakes the runner.
+func TestClearEmptiesStoreAndFile(t *testing.T) {
+	dir := t.TempDir()
+	s, _, err := Load(dir, time.Now())
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if _, err := s.Add(gate.Delivery{Kind: "text", To: "111@s.whatsapp.net", Text: "later", FireAt: time.Now().Unix() + 600}, "preview"); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if err := s.Clear(); err != nil {
+		t.Fatalf("Clear: %v", err)
+	}
+	if got := s.List(); len(got) != 0 {
+		t.Fatalf("List after Clear = %v, want none", got)
+	}
+	select {
+	case <-s.Changed():
+	default:
+		t.Fatal("Clear did not signal the runner")
+	}
+	again, _, err := Load(dir, time.Now())
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if got := again.List(); len(got) != 0 {
+		t.Fatalf("schedules survive on disk after Clear: %v", got)
+	}
+}
+
+// A delivery refused with ErrNotReady (no confirmed connection) keeps its
+// entry and is retried, like a rate limit — never dropped as a failure.
+func TestRunnerRetriesNotReady(t *testing.T) {
+	dir := t.TempDir()
+	s := mustLoad(t, dir)
+	if _, err := s.Add(gate.Delivery{Kind: "text", To: "111@s.whatsapp.net", Text: "soon", FireAt: time.Now().Unix() - 1}, "preview"); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	rec := &recordingDeliver{errs: []error{ErrNotReady, ErrNotReady}}
+	r := NewRunner(s, rec.deliver, io.Discard)
+	r.retryEvery = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go r.Run(ctx)
+
+	waitFor(t, "delivery after not-ready retries", func() bool { return rec.count() == 3 })
+	waitFor(t, "entry removed after delivery", func() bool { return len(s.List()) == 0 })
+}
+
+// A rate-limited send is retried until it goes through, however late: the
+// limiter is shared with interactive sends, and the grace that drops a
+// send the connection held back must not drop one that was only queued.
+func TestRunnerKeepsRateLimitedPastGrace(t *testing.T) {
+	s := mustLoad(t, t.TempDir())
+	late := time.Now().Add(-2 * missedGrace).Unix()
+	if _, err := s.Add(gate.Delivery{Kind: "text", To: "111@s.whatsapp.net", Text: "late", FireAt: late}, "preview"); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	rec := &recordingDeliver{errs: []error{gate.ErrRateLimited}}
+	r := NewRunner(s, rec.deliver, io.Discard)
+	r.retryEvery = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go r.Run(ctx)
+
+	waitFor(t, "delivery after the rate limit", func() bool { return rec.count() == 2 })
+	waitFor(t, "entry removed after delivery", func() bool { return len(s.List()) == 0 })
+}
+
+// Rebind moves the file the store persists to; what is in memory carries
+// over and lands in the new place on the next change.
+func TestRebindMovesTheFile(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	s := mustLoad(t, first)
+	if _, err := s.Rebind(second, time.Now()); err != nil {
+		t.Fatalf("Rebind: %v", err)
+	}
+	if _, err := s.Add(gate.Delivery{Kind: "text", To: "111@s.whatsapp.net", Text: "later", FireAt: time.Now().Unix() + 600}, "preview"); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if got := mustLoad(t, second).List(); len(got) != 1 {
+		t.Fatalf("schedules in the rebound directory = %d, want 1", len(got))
+	}
+	if got := mustLoad(t, first).List(); len(got) != 0 {
+		t.Fatalf("schedules still written to the old directory: %d", len(got))
+	}
+}
+
+// Rebind takes over what the target file already holds — a re-pairing
+// of a number whose pending sends were left by `remove` — and drops what
+// it would have dropped at startup.
+func TestRebindReadsTheTargetFile(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	seed := mustLoad(t, second)
+	if _, err := seed.Add(gate.Delivery{Kind: "text", To: "111@s.whatsapp.net", Text: "pending", FireAt: time.Now().Unix() + 600}, "p"); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	s := mustLoad(t, first)
+	if _, err := s.Rebind(second, time.Now()); err != nil {
+		t.Fatalf("Rebind: %v", err)
+	}
+	if got := s.List(); len(got) != 1 || got[0].Preview != "p" {
+		t.Fatalf("List after Rebind = %v, want the target file's pending send", got)
+	}
+}

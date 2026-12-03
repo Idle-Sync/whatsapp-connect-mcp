@@ -13,6 +13,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"path"
 	"strings"
@@ -46,6 +47,9 @@ type Store interface {
 	// take a person's name or number rather than a raw JID.
 	SearchContacts(query string, limit int) ([]store.ContactRow, error)
 	BackupTo(path string) error
+	// Readable is the store's lock as the reads see it: ErrLocked while no
+	// confirmed WhatsApp connection backs the store.
+	Readable() error
 }
 
 // Bridge is the connection surface the dashboard needs from
@@ -70,11 +74,12 @@ type Deps struct {
 	Gate    *gate.Gate
 	Sched   *schedule.Store
 	DataDir string
-	// AccountDir is the paired account's own directory: where its trust
-	// list, readable-chat allowlist, downloaded media and backups live.
-	// Empty falls back to DataDir, which is what an unpaired install and
-	// the dashboard's own tests want.
-	AccountDir string
+	// AccountDir answers the paired account's own directory as of now:
+	// where its trust list, readable-chat allowlist, downloaded media and
+	// backups live. It is a func because a running server's account
+	// changes when a pairing names it. Nil, or an empty answer, falls back
+	// to DataDir, which is what the dashboard's own tests want.
+	AccountDir func() string
 	Token      string
 	Version    string
 	// Home is the user's home directory, the root the MCP-client config
@@ -89,10 +94,6 @@ type Deps struct {
 	// HTTP rather than stdio.
 	HTTPURL string
 	Doctor  func(ctx context.Context) []doctor.Finding
-	// OnPaired runs after a dashboard-driven pairing succeeds, so the
-	// caller can re-point the store at the account that has just become
-	// known. Nil skips it.
-	OnPaired func() error
 	// Now is the clock the history-backfill cooldowns measure against; nil
 	// means the real clock. Injectable so tests need not sleep.
 	Now func() time.Time
@@ -244,10 +245,37 @@ func (h *Handler) writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// storeError answers a read the store refused. A locked store — no
+// confirmed WhatsApp connection — is a state the page must show for what
+// it is, so it gets 503 and the store's own words plus a `locked` flag;
+// anything else is the fixed category text this endpoint always used.
+func (h *Handler) storeError(w http.ResponseWriter, err error, category string) {
+	if errors.Is(err, store.ErrLocked) {
+		h.writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "locked": true})
+		return
+	}
+	h.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": category})
+}
+
+// locked reports store.ErrLocked when the store is locked, nil otherwise.
+// For views whose content does not come from the store — draft and
+// schedule previews, cached avatars — which name contacts and quote text
+// all the same.
+func (h *Handler) locked() error { return h.deps.Store.Readable() }
+
+// ForgetAccount drops everything the dashboard holds in memory about the
+// paired account — cached contact photos — for the logout hook to call.
+func (h *Handler) ForgetAccount() {
+	h.avatars.clear()
+}
+
 func (h *Handler) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	st := h.deps.Bridge.Status()
+	// A locked store is still a status worth showing — it is the status —
+	// so the counts are reported as absent rather than the page failing.
 	counts, err := h.deps.Store.Counts()
-	if err != nil {
+	locked := errors.Is(err, store.ErrLocked)
+	if err != nil && !locked {
 		h.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store unavailable"})
 		return
 	}
@@ -258,6 +286,8 @@ func (h *Handler) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		"ingest_errors":   st.IngestErrors,
 		"last_disconnect": st.LastDisconnect,
 		"needs_pairing":   h.deps.Bridge.NeedsPairing(),
+		"locked":          locked,
+		"pair_error":      st.PairError, // why a pairing could not be taken up, "" otherwise
 		"chats":           counts.Chats, "messages": counts.Messages,
 		"contacts": counts.Contacts, "calls": counts.Calls,
 		"version": h.deps.Version,

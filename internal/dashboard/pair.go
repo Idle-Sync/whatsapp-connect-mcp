@@ -53,21 +53,21 @@ func (h *Handler) handlePairStart(w http.ResponseWriter, r *http.Request) {
 
 // runPairing drives Bridge.PairQR on the process-scoped context: pairing
 // outlives the HTTP request that started it. PairQR returns with the
-// client connected on success.
+// client connected on success. Pointing the store at the newly known
+// account is not this handler's job: the bridge's paired hook does it, at
+// the pairing event itself, for every way a pairing can arrive.
 func (h *Handler) runPairing() {
 	err := h.deps.Bridge.PairQR(h.deps.Ctx, func(code string) {
 		h.pair.mu.Lock()
 		h.pair.code = code
 		h.pair.mu.Unlock()
 	})
-	// Pairing has just revealed which account this is, so the store can
-	// finally be pointed at that account's own messages. Done before the
-	// state is published, so nothing observes "paired" against the pending
-	// store. A failure here is reported the same way a pairing failure is:
-	// silently carrying on would leave messages landing in the wrong place.
-	if err == nil && h.deps.OnPaired != nil {
-		if aerr := h.deps.OnPaired(); aerr != nil {
-			err = aerr
+	// A pairing WhatsApp completed but this server could not take up —
+	// its store could not be attached — is reported as the failure it is,
+	// not as success with every read locked behind it.
+	if err == nil {
+		if pairErr := h.deps.Bridge.Status().PairError; pairErr != "" {
+			err = errors.New(pairErr)
 		}
 	}
 
@@ -101,7 +101,11 @@ func (h *Handler) handlePairLogout(w http.ResponseWriter, r *http.Request) {
 		h.writeJSON(w, http.StatusConflict, map[string]string{"error": "not paired"})
 		return
 	}
-	if err := h.deps.Bridge.Logout(r.Context()); err != nil {
+	// On the process context, not the request's: once WhatsApp has accepted
+	// the unlink, the local delete and wipe must finish even if the browser
+	// has gone away, or the process would keep serving an account WhatsApp
+	// no longer links it to.
+	if err := h.deps.Bridge.Logout(h.deps.Ctx); err != nil {
 		h.writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()}) // bridge errors are category-only by contract
 		return
 	}

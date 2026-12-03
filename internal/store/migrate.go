@@ -16,7 +16,21 @@ type migration struct {
 var migrations = []migration{
 	{version: 1, sql: migration1SQL},
 	{version: 2, sql: migration2SQL},
+	{version: 3, sql: migration3SQL},
 }
+
+// migration3SQL gives the database an identity. The generation is a random
+// value minted when this file is created (or first migrated) and never
+// changed; poll_new_messages folds it into every cursor it hands out, so a
+// cursor from a database that has since been deleted — a logout wipes it,
+// a re-pairing creates a fresh one numbering rows from one — is recognised
+// as belonging to another store rather than silently answering "no new
+// messages" until the new store grows past it.
+const migration3SQL = `
+CREATE TABLE store_meta (
+  key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+INSERT INTO store_meta (key, value) VALUES ('generation', lower(hex(randomblob(8))));
+`
 
 // migration2SQL adds the LID→phone-number mapping table. WhatsApp
 // increasingly identifies group senders by a privacy LID

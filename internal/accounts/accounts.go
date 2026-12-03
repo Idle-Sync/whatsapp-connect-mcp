@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
 )
@@ -44,7 +45,8 @@ const pendingID = "_pending"
 // part that identifies the account and the part that is safe as a
 // filename, and because it survives re-pairing — the device suffix does
 // not. Re-pairing the same number therefore lands back in the same
-// directory, with its history intact, which is the whole point.
+// directory, with its settings intact (its history is wiped at logout —
+// see Wipe), which is the whole point.
 func ID(ownJID string) string {
 	user := ownJID
 	if at := strings.Index(user, "@"); at >= 0 {
@@ -195,6 +197,114 @@ func Current(dataDir string) (string, error) {
 		return "", fmt.Errorf("read paired device: %w", err)
 	}
 	return jid.String, nil
+}
+
+// Wipe deletes everything an account received from WhatsApp — its message
+// database (with SQLite's sidecar files), its downloaded media, the
+// snapshots under its backups directory — and what would act on its
+// behalf later: pending scheduled sends and process-scoped trust grants.
+// It runs when the account is logged out — from the phone or from here —
+// so that a device WhatsApp no longer trusts holds nothing of what it was
+// trusted with.
+//
+// What stays is the local human's own settings: the trust list and
+// readable-chat allowlist (account.json). Re-pairing the same number finds
+// its settings as they were and its history empty; the phone fills the
+// recent part of it back in, and fetch_older_messages the rest.
+//
+// The caller must have released the message database first (Store.Attach
+// to another file): Windows will not delete a file a handle is open on,
+// and on every other OS the deletion would silently orphan the handle. A
+// read still in flight on the released handle keeps the file open a little
+// longer, so a failed deletion is retried for a few seconds before it is
+// reported. Anything missing is skipped, not failed — a logout that
+// arrives for an account that never stored anything is still a logout.
+//
+// Every path is attempted whatever happened to the ones before it: a
+// message database a read still holds open must not leave the media and
+// the backup snapshots — full copies of that same database — in place.
+// The error, if any, names every path that could not be deleted.
+func Wipe(p Paths) (removed []string, err error) {
+	// A zero or relative Paths would resolve media/ and backups/ against
+	// the working directory: refuse it rather than delete whatever is
+	// there. For builds Paths from the data directory, which is absolute.
+	if p.Dir == "" || !filepath.IsAbs(p.Dir) {
+		return nil, errors.New("wipe: no account directory")
+	}
+	deadline := time.Now().Add(removeWait)
+	var failures []error
+	messages := p.Messages()
+	for _, path := range []string{messages, messages + "-wal", messages + "-shm"} {
+		if err := removeRetrying(removeFile, path, deadline); err == nil {
+			removed = append(removed, filepath.Base(path))
+		} else if !errors.Is(err, os.ErrNotExist) {
+			failures = append(failures, fmt.Errorf("wipe %s: %w", filepath.Base(path), err))
+		}
+	}
+	for _, dir := range []string{p.Media(), p.Backups()} {
+		// RemoveAll on a missing directory is nil, so absence is not a
+		// case to detect first — and a stat failing for any other reason
+		// is a directory that is there, and must be attempted.
+		if _, err := os.Lstat(dir); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err := removeRetrying(removeTree, dir, deadline); err != nil {
+			failures = append(failures, fmt.Errorf("wipe %s: %w", filepath.Base(dir), err))
+			continue
+		}
+		removed = append(removed, filepath.Base(dir))
+	}
+	// Pending scheduled sends (recipient and full text of each) and the
+	// process-scoped trust grants (who may be sent to unconfirmed): both
+	// are this account's, and both would act on a re-pairing otherwise.
+	for _, path := range []string{p.Schedules(), p.SessionTrust()} {
+		if err := removeRetrying(removeFile, path, deadline); err == nil {
+			removed = append(removed, filepath.Base(path))
+		} else if !errors.Is(err, os.ErrNotExist) {
+			failures = append(failures, fmt.Errorf("wipe %s: %w", filepath.Base(path), err))
+		}
+	}
+	return removed, errors.Join(failures...)
+}
+
+// Retry window for a deletion that fails because the file is still open:
+// closing the store's handle does not wait for a read already in flight
+// (database/sql closes a checked-out connection only when it is returned),
+// and on Windows an open file cannot be deleted. Reads are bounded — the
+// guard has already locked new ones out by the time a wipe runs — so a
+// short window is enough; a backup's VACUUM is the slow case. One deadline
+// covers the whole wipe, so its worst case is removeWait plus one attempt
+// per remaining path, not removeWait per path. Variables so tests can
+// shorten them.
+var (
+	removeWait       = 5 * time.Second
+	removeRetryEvery = 10 * time.Millisecond
+	removeRetryMax   = 500 * time.Millisecond
+)
+
+// The deleters Wipe uses; variables so a test can make one of them fail
+// without arranging an undeletable file.
+var (
+	removeFile = os.Remove
+	removeTree = os.RemoveAll
+)
+
+// removeRetrying calls remove on path until it succeeds, reports the path
+// as already gone, or deadline passes, returning the last error then. It
+// always tries at least once, so a path reached after an earlier one used
+// up the time still gets its attempt. Waits start at removeRetryEvery and
+// double, up to removeRetryMax.
+func removeRetrying(remove func(string) error, path string, deadline time.Time) error {
+	wait := removeRetryEvery
+	for {
+		err := remove(path)
+		left := time.Until(deadline)
+		if err == nil || errors.Is(err, os.ErrNotExist) || left <= 0 {
+			return err
+		}
+		time.Sleep(min(wait, left))
+		wait = min(2*wait, removeRetryMax)
+	}
 }
 
 // Root is the directory every account directory sits under. reset deletes

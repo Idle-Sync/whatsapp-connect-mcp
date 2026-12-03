@@ -1,12 +1,14 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"strings"
 
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/accounts"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/config"
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/sessiontrust"
 )
 
 // prepareAccount resolves where the paired account's data lives, moving a
@@ -49,13 +51,10 @@ func prepareAccount(dataDir, ownJID string, out io.Writer) (accounts.Paths, erro
 	return acct, nil
 }
 
-// attachAccount re-points everything that is account-scoped once pairing
-// has just told us which account this is.
-//
-// This is the one moment the store's file can change under a running
-// process, and it is safe precisely because of when it happens: before
-// pairing there is no WhatsApp connection, so nothing has been written to
-// the pending store that could be stranded by the swap.
+// attachAccount points the store at the account ownJID's own messages.db
+// once a pairing has said which account this is — setup's use, after the
+// wizard; serve does the same inside its paired hook, alongside the rest
+// of what it rebinds.
 func attachAccount(dataDir, ownJID string, st attachable, out io.Writer) error {
 	if ownJID == "" {
 		return nil
@@ -67,10 +66,82 @@ func attachAccount(dataDir, ownJID string, st attachable, out io.Writer) error {
 	return st.Attach(acct.Messages())
 }
 
+// wipeAccount deletes what the account ownJID received from WhatsApp,
+// once WhatsApp has said this device is no longer linked to it. The store
+// is pointed back at the pending directory first — that releases the
+// account's messages.db so it can be deleted on every OS, and leaves the
+// (locked) store somewhere valid for the next pairing to attach from.
+//
+// A failure here is loud and stops nothing else: the reads are already
+// locked by the guard, so what could not be deleted still cannot be shown,
+// and the operator is told what to run.
+func wipeAccount(dataDir, ownJID string, st attachable, out io.Writer) error {
+	if ownJID == "" {
+		return nil
+	}
+	acct, err := accounts.For(dataDir, ownJID)
+	if err != nil {
+		return err
+	}
+	// The store is released first so the database can be deleted, but the
+	// wipe runs whether or not that worked: an attach that fails must not
+	// leave the media and the backups (full copies of the database) in
+	// place — the reads are locked either way, and every failure is named.
+	var failures []error
+	if pending, err := accounts.For(dataDir, ""); err != nil {
+		failures = append(failures, err)
+		st.Detach()
+	} else if pending.Dir == acct.Dir {
+		// The account being wiped is the pending one (a JID with no
+		// account id of its own): attaching it would be a no-op that
+		// leaves the handle open on the file about to be deleted.
+		st.Detach()
+	} else if err := st.Attach(pending.Messages()); err != nil {
+		failures = append(failures, fmt.Errorf("release the account's message store: %w", err))
+		// Let go of the file some other way: a store still naming it
+		// would take the re-pairing's attach of the same path for a
+		// no-op and serve the deleted file through the orphaned handle.
+		st.Detach()
+	}
+	removed, err := accounts.Wipe(acct)
+	if len(removed) > 0 {
+		_, _ = fmt.Fprintf(out, "logged out — deleted this account's stored %s; its settings are kept for the next pairing\n",
+			strings.Join(removed, ", "))
+	}
+	if err != nil {
+		failures = append(failures, err)
+	}
+	if len(failures) > 0 {
+		return fmt.Errorf("%w — run `whatsapp-connect-mcp reset` to finish removing the account's data", errors.Join(failures...))
+	}
+	return nil
+}
+
+// adoptAccount readies the account a pairing named for this running
+// server: its directory, its message store attached, and no session
+// grants. Session grants are for this process only; the startup clear
+// covered the directory the run started on, but an account this run
+// pairs into later may hold grants a killed earlier process left, and
+// they must not go live with the binding.
+func adoptAccount(dataDir, ownJID string, st attachable, out io.Writer) (accounts.Paths, error) {
+	p, err := prepareAccount(dataDir, ownJID, out)
+	if err != nil {
+		return accounts.Paths{}, err
+	}
+	if err := st.Attach(p.Messages()); err != nil {
+		return accounts.Paths{}, err
+	}
+	if err := sessiontrust.Open(p.Dir).ClearAtStartup(); err != nil {
+		return accounts.Paths{}, err
+	}
+	return p, nil
+}
+
 // attachable is the slice of *store.Store this needs, kept narrow so the
-// pairing path can be tested without a database.
+// pairing and logout paths can be tested without a database.
 type attachable interface {
 	Attach(path string) error
+	Detach()
 }
 
 // cliAccount resolves the paired account's paths for a short-lived

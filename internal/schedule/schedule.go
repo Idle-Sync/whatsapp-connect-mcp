@@ -152,6 +152,49 @@ func (s *Store) Remove(id string) (removed bool, err error) {
 	return removed, err
 }
 
+// Rebind moves the store to dir's schedule file and takes over what that
+// file holds, the way Load does at startup (entries missed by more than
+// the grace are dropped and returned): the account directory a running
+// server serves from has changed — a pairing named the account, or a
+// logout parked it on the pending one — and the sends pending for that
+// account are the ones to run now, not the previous account's.
+func (s *Store) Rebind(dir string, now time.Time) ([]Entry, error) {
+	loaded, dropped, err := Load(dir, now)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	s.path = loaded.path
+	s.entries = loaded.entries
+	s.mu.Unlock()
+	s.notify()
+	return dropped, nil
+}
+
+// ErrNotReady is what a delivery returns when the server cannot send right
+// now for a reason that will pass — no confirmed WhatsApp connection. The
+// runner keeps the entry and tries again shortly, the way it does for a
+// rate limit, rather than dropping a send the human confirmed.
+var ErrNotReady = errors.New("not connected to WhatsApp — the send will be retried")
+
+// Clear drops every pending schedule and persists the empty set. It runs
+// at a logout: the sends belong to an account that is no longer linked,
+// and their previews name its contacts and quote its message text.
+func (s *Store) Clear() error {
+	s.mu.Lock()
+	had := len(s.entries) > 0
+	s.entries = nil
+	var err error
+	if had {
+		err = s.persistLocked()
+	}
+	s.mu.Unlock()
+	if had {
+		s.notify()
+	}
+	return err
+}
+
 // Changed signals (coalesced) whenever the schedule set changes; the
 // runner selects on it to recompute its next wake time.
 func (s *Store) Changed() <-chan struct{} {

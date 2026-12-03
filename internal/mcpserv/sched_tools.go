@@ -121,6 +121,9 @@ func (d *schedDeps) scheduleSend(ctx context.Context, _ *mcp.CallToolRequest, in
 	}
 
 	delivery := gate.Delivery{Kind: kind, To: in.To, Text: in.Text, Path: in.Path, FireAt: fireAt}
+	if err := refuseWhileLocked(d.st); err != nil {
+		return nil, nil, err
+	}
 	res, err := d.g.Submit(ctx, delivery, in.DraftToken, resolveContactName(d.st))
 	if err != nil {
 		return nil, nil, err
@@ -141,6 +144,11 @@ func renderScheduleResult(res gate.Result) string {
 }
 
 func (d *schedDeps) listScheduled(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+	// Previews name contacts and quote message text: content, so locked
+	// with the rest.
+	if err := refuseWhileLocked(d.st); err != nil {
+		return nil, nil, err
+	}
 	entries := d.sched.List()
 	if len(entries) == 0 {
 		return textResult("no scheduled sends"), nil, nil
@@ -156,6 +164,10 @@ type cancelScheduledInput struct {
 	ID string `json:"id" jsonschema:"Id of the pending schedule to cancel, as returned by schedule_send or list_scheduled."`
 }
 
+// cancelScheduled is deliberately not locked with the store: it reads no
+// content, and a send the human wants stopped must be stoppable while a
+// connection blip has reads locked — the runner that would fire it is not
+// locked either.
 func (d *schedDeps) cancelScheduled(_ context.Context, _ *mcp.CallToolRequest, in cancelScheduledInput) (*mcp.CallToolResult, any, error) {
 	removed, err := d.sched.Remove(in.ID)
 	if err != nil {

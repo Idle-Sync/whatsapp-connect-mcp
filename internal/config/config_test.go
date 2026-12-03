@@ -483,6 +483,34 @@ func TestConfigReadsLegacyValuesBeforeTheSplit(t *testing.T) {
 	}
 }
 
+// A reader over a live account directory must not carry one account's
+// last-good list into the next: the previous number's trusted contacts
+// would otherwise authorise sends from the new one.
+func TestTrustReaderForgetsLastGoodOnAccountChange(t *testing.T) {
+	dir := t.TempDir()
+	if err := Save(dir, Config{}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	for _, d := range []string{a, b} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+	}
+	if err := SaveFor(dir, a, Config{TrustedJIDs: []string{"friend@s.whatsapp.net"}}); err != nil {
+		t.Fatalf("SaveFor a: %v", err)
+	}
+	current := a
+	r := NewTrustReaderAt(dir, func() string { return current })
+	if !r.Trusted("friend@s.whatsapp.net") {
+		t.Fatal("account a's trusted contact not trusted")
+	}
+	current = b
+	if r.Trusted("friend@s.whatsapp.net") {
+		t.Fatal("account a's trusted contact still trusted after switching to account b")
+	}
+}
+
 // The feedback settings belong to the person at this machine. Saving any
 // other setting (a trust grant, a scope change) must keep them, and must
 // keep the token out of the account file.

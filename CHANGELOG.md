@@ -7,6 +7,69 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **No confirmed WhatsApp connection, no data.** Stored messages, chats,
+  contacts, call history, media and backups are now locked — every MCP
+  read tool (the live group and block-list tools included), the dashboard
+  (its trust and readable-chat settings included), and the contact
+  lookups behind a send answer "not connected to WhatsApp" — until
+  WhatsApp confirms on a live
+  connection that this device is still linked, and they lock again the
+  moment that connection drops. Before, a server that started while the
+  machine was offline, or that had been logged out from the phone while it
+  was off, served everything it had stored on the strength of a pairing
+  WhatsApp had already revoked. Locked reads say so plainly rather than
+  returning an empty list, so an agent does not conclude there are no
+  messages. Integrity checks (`doctor`) still run while locked.
+  `agent_ex_feedback` still drafts while locked, but since it cannot read
+  the names to redact then, the draft comes back only to be filed by hand,
+  with no GitHub search and no way to post it from here.
+
+- **Logging out deletes the account's stored data.** Whether the logout
+  comes from the phone (Linked devices > Log out — noticed at once if the
+  server is connected, or on its next connect if it was not), from the
+  dashboard's Unlink button, or from the `logout` command, the account's
+  message database, downloaded media and backup snapshots are deleted from
+  this machine, and the rows whatsmeow's own logout leaves in the session
+  store (privacy tokens naming each contact, the LID map) are emptied.
+  Pending drafts and scheduled sends, session trust grants and the
+  dashboard's cached contact photos are discarded with it; settings — the
+  trust list and readable-chat allowlist — are kept for the next pairing.
+  Re-pairing the same number therefore starts with an empty history; the
+  phone sends the recent part
+  back at link time and `fetch_older_messages` asks it for the rest.
+  `poll_new_messages` cursors now carry the store's identity, so a cursor
+  issued before the wipe is refused as stale afterwards (omit it to start
+  from now) rather than answering "no new messages" against a store that
+  numbers rows from one again; a cursor from before this version is
+  refused once for the same reason, since it carries no identity to check.
+  Reads lock the moment the logout is seen; the deletion itself runs in
+  the background, and the `logout` command and Unlink wait up to a minute
+  for it to finish. A backup or an attachment download still under way
+  when the logout lands is discarded rather than kept, and the dashboard
+  revalidates contact photos on every view, so the browser does not keep
+  showing the old account's. If a pairing cannot be taken up (its files
+  cannot be opened, say), the dashboard says so instead of blaming the
+  connection.
+  A pairing into a running server — the first one, or another number
+  after a logout — now switches everything account-bound (media, backups,
+  trust list, readable chats, scheduled sends, not only the message
+  store) to that account's directory in the running process; before, a
+  server that started unpaired kept some of those in the pending
+  directory until a restart, where no logout would ever wipe them.
+
+- **Keepalives: one miss is a blip, two are a lock.** whatsmeow keeps
+  delivering on a socket that missed one ping, but a socket that died
+  quietly (sleep, a dropped NAT flow) is only ever reported this way, so
+  reads lock after two unanswered keepalives and unlock when one answers
+  again or the connection is remade.
+
+- **Scheduled sends that cannot go out for want of a connection are
+  dropped 15 minutes after their time**, so a message scheduled for nine
+  does not go out at three. One held back only by the rate limit is still
+  sent, however late.
+
 ## [0.4.3] - 2026-12-04
 
 ### Fixed

@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -27,7 +28,7 @@ func queryLimit(r *http.Request) int {
 func (h *Handler) handleChats(w http.ResponseWriter, r *http.Request) {
 	chats, err := h.deps.Store.Chats(r.URL.Query().Get("query"), false, queryLimit(r))
 	if err != nil {
-		h.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store unavailable"})
+		h.storeError(w, err, "store unavailable")
 		return
 	}
 	rows := make([]map[string]any, len(chats))
@@ -125,7 +126,7 @@ func (h *Handler) handleMessages(w http.ResponseWriter, r *http.Request) {
 				h.writeJSON(w, http.StatusNotFound, map[string]string{"error": "message not found"})
 				return
 			}
-			h.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store unavailable"})
+			h.storeError(w, err, "store unavailable")
 			return
 		}
 		h.writeJSON(w, http.StatusOK, map[string]any{"messages": h.messageRows(msgs), "around": around})
@@ -136,7 +137,7 @@ func (h *Handler) handleMessages(w http.ResponseWriter, r *http.Request) {
 		bts, _ := strconv.ParseInt(r.URL.Query().Get("before_ts"), 10, 64)
 		older, err := h.deps.Store.MessagesBefore(chat, bts, r.URL.Query().Get("before_id"), limit)
 		if err != nil {
-			h.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store unavailable"})
+			h.storeError(w, err, "store unavailable")
 			return
 		}
 		// more is true when the page came back full, so the client knows
@@ -156,7 +157,7 @@ func (h *Handler) handleMessages(w http.ResponseWriter, r *http.Request) {
 		msgs, err = h.deps.Store.RecentMessages(chat, limit)
 	}
 	if err != nil {
-		h.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store unavailable"})
+		h.storeError(w, err, "store unavailable")
 		return
 	}
 	h.writeJSON(w, http.StatusOK, map[string]any{"messages": h.messageRows(msgs), "cursor": cursorOf(msgs, prev)})
@@ -171,7 +172,7 @@ func (h *Handler) handleSearch(w http.ResponseWriter, r *http.Request) {
 	h.deps.Bridge.WaitForCatchUp(r.Context())
 	msgs, err := h.deps.Store.SearchMessages(q, r.URL.Query().Get("chat"), queryLimit(r))
 	if err != nil {
-		h.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "search failed"})
+		h.storeError(w, err, "search failed")
 		return
 	}
 	// A result list is read chat-first — "who was this with" before "what
@@ -242,7 +243,7 @@ func (h *Handler) handleHistory(w http.ResponseWriter, r *http.Request) {
 	// chat with nothing stored cannot be backfilled. Say so plainly.
 	oldest, ok, err := h.deps.Store.OldestMessage(chat)
 	if err != nil {
-		h.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store unavailable"})
+		h.storeError(w, err, "store unavailable")
 		return
 	}
 	if !ok {
@@ -331,6 +332,10 @@ func (h *Handler) handleMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ref, senderFilename, kind, err := h.deps.Store.MessageMediaRef(chat, id)
+	if errors.Is(err, store.ErrLocked) {
+		h.storeError(w, err, "")
+		return
+	}
 	if err != nil {
 		h.writeJSON(w, http.StatusNotFound, map[string]string{"error": "no media for that message"})
 		return
@@ -353,6 +358,10 @@ func (h *Handler) handleMedia(w http.ResponseWriter, r *http.Request) {
 	path := filepath.Join(dir, name)
 	if _, err := os.Stat(path); err != nil { // #nosec G703 -- dir and name are traversal-checked by medianame just above
 		if _, err := h.deps.Bridge.DownloadMedia(r.Context(), ref, dir, name); err != nil {
+			if errors.Is(err, store.ErrLocked) { // logged out while downloading
+				h.storeError(w, err, "")
+				return
+			}
 			h.writeJSON(w, http.StatusBadGateway, map[string]string{"error": "media download failed"})
 			return
 		}
@@ -400,6 +409,14 @@ func (h *Handler) handleMedia(w http.ResponseWriter, r *http.Request) {
 // this authenticated local dashboard — never by a model or MCP tool.
 // Session-scoped grants stay CLI-only.
 func (h *Handler) handleTrust(w http.ResponseWriter, r *http.Request) {
+	// Locked like every read, and for writes too: while WhatsApp has not
+	// confirmed the link (after a logout, the account is the pending one)
+	// a grant or scope change would land in a file the next pairing
+	// replaces, and be lost without a word.
+	if err := h.locked(); err != nil {
+		h.storeError(w, err, "")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		cfg, err := config.LoadFor(h.deps.DataDir, h.accountDir())
@@ -451,6 +468,10 @@ func (h *Handler) handleTrustRemove(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if err := h.locked(); err != nil {
+		h.storeError(w, err, "")
+		return
+	}
 	jid := strings.TrimPrefix(r.URL.Path, "/api/trust/")
 	cfg, err := config.LoadFor(h.deps.DataDir, h.accountDir())
 	if err != nil {
@@ -474,6 +495,10 @@ func (h *Handler) handleTrustRemove(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleSchedules(w http.ResponseWriter, _ *http.Request) {
 	if h.deps.Sched == nil {
 		h.writeJSON(w, http.StatusOK, []any{})
+		return
+	}
+	if err := h.locked(); err != nil {
+		h.storeError(w, err, "")
 		return
 	}
 	entries := h.deps.Sched.List()
@@ -514,6 +539,10 @@ func (h *Handler) handleDrafts(w http.ResponseWriter, _ *http.Request) {
 		h.writeJSON(w, http.StatusOK, []any{})
 		return
 	}
+	if err := h.locked(); err != nil {
+		h.storeError(w, err, "")
+		return
+	}
 	drafts := h.deps.Gate.Drafts()
 	rows := make([]map[string]any, len(drafts))
 	for i, d := range drafts {
@@ -541,6 +570,13 @@ func (h *Handler) handleDraftAction(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// A send, so locked like every other: Approve consumes the draft
+	// before delivering, and a delivery into a dead socket would lose
+	// the send the human just confirmed.
+	if err := h.locked(); err != nil {
+		h.storeError(w, err, "")
+		return
+	}
 	res, err := h.deps.Gate.Approve(r.Context(), token)
 	if err != nil {
 		h.writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()}) // gate errors are category-only
@@ -549,9 +585,26 @@ func (h *Handler) handleDraftAction(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, http.StatusOK, map[string]any{"sent": res.Sent, "message_id": res.MessageID})
 }
 
+// backupLocked answers a backup refused by the lock. The lock is the
+// store's, not the file's: the command-line backup works on this machine
+// regardless, and someone about to unlink should know that before they do.
+func (h *Handler) backupLocked(w http.ResponseWriter, err error) {
+	h.writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+		"error":  err.Error() + " — to export before unlinking, run `whatsapp-connect-mcp backup` in a terminal",
+		"locked": true,
+	})
+}
+
 func (h *Handler) handleBackup(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	// The lock is checked before anything is created: while unpaired the
+	// account is the pending one, and a refused backup must not leave a
+	// backups folder there. BackupTo checks again for the copy itself.
+	if err := h.locked(); err != nil {
+		h.backupLocked(w, err)
 		return
 	}
 	path := store.DefaultBackupPath(h.accountFiles(), time.Now())
@@ -560,7 +613,11 @@ func (h *Handler) handleBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.deps.Store.BackupTo(path); err != nil {
-		h.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()}) // BackupTo errors are path-free by contract
+		if errors.Is(err, store.ErrLocked) {
+			h.backupLocked(w, err)
+			return
+		}
+		h.storeError(w, err, err.Error()) // BackupTo errors are path-free by contract
 		return
 	}
 	_ = os.Chmod(path, 0o600)

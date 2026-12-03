@@ -10,6 +10,7 @@ import (
 
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/doctor"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/feedback"
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/store"
 )
 
 // feedbackToolName is the tool registerFeedbackTool adds. It is exempt
@@ -94,11 +95,21 @@ func (d *feedbackDeps) agentExFeedback(ctx context.Context, _ *mcp.CallToolReque
 		return textResult("filed: " + link), nil, nil
 	}
 
+	// While stored reads are locked (no confirmed WhatsApp connection,
+	// which is when a report is most needed) the names cannot be read. The
+	// draft still comes back, but fails closed: nothing is searched or
+	// posted from here, and the user files it by hand after reading it.
+	local := feedback.Local{Doctor: d.doctor(ctx)}
 	chats, people, err := d.knownNames(in.Title, in.WhatHappened, in.Expected, in.ErrorText)
-	if err != nil {
+	switch {
+	case errors.Is(err, store.ErrLocked):
+		local.NamesUnchecked = "chat and contact names are locked until WhatsApp confirms this device " +
+			"is linked, so none could be redacted; read the draft for names, then file it by hand"
+	case err != nil:
 		return nil, nil, err
+	default:
+		local.Names, local.People = chats, people
 	}
-	local := feedback.Local{Names: chats, People: people, Doctor: d.doctor(ctx)}
 	draft, err := d.fb.Draft(ctx, r, local)
 	if err != nil {
 		return nil, nil, err

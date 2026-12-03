@@ -70,6 +70,7 @@ func TestLoggedOutReinitializesToUnpaired(t *testing.T) {
 	}
 	regsBefore := b.handlerRegistrations
 	b.handleEvent(&events.LoggedOut{})
+	b.waitLogouts() // the wipe runs off the event dispatch
 
 	if !b.NeedsPairing() {
 		t.Fatal("bridge still reports paired after LoggedOut")
@@ -181,8 +182,11 @@ func TestWaErrDistinguishesUnpairedFromDisconnected(t *testing.T) {
 // a category error printed as a failure.
 func TestConnectAlreadyConnectedIsSuccess(t *testing.T) {
 	b, _ := newTestBridge(t)
-	if err := b.connectErr(whatsmeow.ErrAlreadyConnected); err != nil {
-		t.Fatalf("ErrAlreadyConnected mapped to %v, want nil", err)
+	// This test client never authenticates, so already-connected is the
+	// pairing socket: not a failure, but a "try again" the connect loop
+	// must keep retrying — a nil here would end that loop for good.
+	if err := b.connectErr(whatsmeow.ErrAlreadyConnected); !errors.Is(err, errPairingSocketOpen) {
+		t.Fatalf("ErrAlreadyConnected without a login mapped to %v, want errPairingSocketOpen", err)
 	}
 	if err := b.connectErr(whatsmeow.ErrNotLoggedIn); err == nil {
 		t.Fatal("a real connect error must still surface")
@@ -204,10 +208,14 @@ func TestConnectOutcomeSettlesState(t *testing.T) {
 		t.Fatalf("after a failed connect: state %q, want offline", got)
 	}
 
+	// Already-connected on a socket that has not authenticated (this test
+	// client never logs in) is not confirmation: the state stays connecting
+	// for the Connected event on the socket whatsmeow re-opens after
+	// pairing. Only an authenticated socket may land in connected here.
 	b.setState(stConnecting)
 	_ = b.connectErr(whatsmeow.ErrAlreadyConnected)
-	if got := b.Status().State; got != "connected" {
-		t.Fatalf("after already-connected: state %q, want connected", got)
+	if got := b.Status().State; got != "connecting" {
+		t.Fatalf("after already-connected without a login: state %q, want connecting", got)
 	}
 
 	// Success leaves connecting in place: the Connected event advances it.

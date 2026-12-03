@@ -88,6 +88,11 @@ type Local struct {
 	People []string
 	// Doctor is a short summary of doctor's findings.
 	Doctor string
+	// NamesUnchecked, when set, says why Names and People could not be
+	// read. The draft then fails closed: its text never leaves this
+	// machine (no duplicate search) and no token is minted, so the only
+	// way it reaches GitHub is the user filing it by hand after reading it.
+	NamesUnchecked string
 }
 
 // Draft is the result of a first call: the exact text that would be
@@ -203,9 +208,19 @@ func (f *Filer) Draft(ctx context.Context, r Report, local Local) (Draft, error)
 		d.Body = "**Also seen:** " + title + "\n\n" + body
 	} else {
 		d.Title = r.Kind + ": " + title
-		d.Duplicates, d.DuplicateCheck = f.duplicates(ctx, token, title)
+		if local.NamesUnchecked == "" {
+			d.Duplicates, d.DuplicateCheck = f.duplicates(ctx, token, title)
+		} else {
+			d.DuplicateCheck = "not searched: the text may still hold names"
+		}
 	}
 	d.Redacted = red.count
+
+	if local.NamesUnchecked != "" {
+		d.Manual = local.NamesUnchecked
+		d.ManualURL = manualURL(d)
+		return d, nil
+	}
 
 	if tokenErr != nil {
 		d.Manual = tokenErr.Error()

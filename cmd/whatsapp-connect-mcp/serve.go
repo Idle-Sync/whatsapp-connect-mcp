@@ -87,6 +87,11 @@ func runServe(args []string) int {
 		fmt.Fprintf(os.Stderr, "serve: %v\n", err)
 		return 1
 	}
+	// Everything bound to the account reads its directory through this,
+	// at the moment of use, so a pairing that names the account — the
+	// first one, or another number after a logout — takes effect in the
+	// running process: see the paired hook below.
+	account := accounts.NewBinding(acct)
 
 	cfg, err := config.LoadFor(dataDir, acct.Dir)
 	if err != nil {
@@ -122,6 +127,16 @@ func runServe(args []string) int {
 		return 1
 	}
 	defer func() { _ = br.Close() }()
+
+	// No confirmed WhatsApp connection, no data. Every read — MCP tools,
+	// dashboard, contact lookups behind a send — goes through st, and from
+	// here on each one asks the bridge whether WhatsApp has confirmed this
+	// device is still linked. Installed before any transport or listener
+	// exists, so there is no window in which a stored message can be read
+	// on the strength of a pairing WhatsApp may have revoked while this
+	// machine was off. A logout, from the phone or from here, then deletes
+	// the account's stored data outright.
+	st.Guard(br.Ready)
 	tidyStore(st, br, os.Stderr)
 
 	home, err := os.UserHomeDir()
@@ -142,12 +157,12 @@ func runServe(args []string) int {
 	// wiped here before the gate exists so nothing granted for a previous
 	// process carries into this one. Both stay CLI-only: no MCP tool
 	// writes either file.
-	sess := sessiontrust.Open(acct.Dir)
+	sess := sessiontrust.OpenAt(account.Dir)
 	if err := sess.ClearAtStartup(); err != nil {
 		fmt.Fprintf(os.Stderr, "serve: %v\n", err)
 		return 1
 	}
-	trustReader := config.NewTrustReader(dataDir, acct.Dir)
+	trustReader := config.NewTrustReaderAt(dataDir, account.Dir)
 	trusted := func(jid string) bool { return trustReader.Trusted(jid) || sess.Trusted(jid) }
 
 	g := gate.New(br, trusted, cfg.RateBurst, cfg.RatePerSeconds, time.Now)
@@ -171,7 +186,70 @@ func runServe(args []string) int {
 		schedule.NewStoreDeliverer(schedStore, br.Validate, time.Now),
 		trusted, cfg.RateBurst, cfg.RatePerSeconds, time.Now,
 	)
+
+	// A pairing names the account — the first one for a run that started
+	// unpaired, the same number again after a logout, or another number —
+	// and everything account-bound follows it here, in the running
+	// process: the binding every reader consults, the schedule store's
+	// file, and the message store's file. No restart: the link-time
+	// history WhatsApp sends once, right after pairing, lands in the right
+	// place. An error keeps ingest paused and reads locked (bridge.Ready)
+	// until the hook succeeds at a later connect.
+	br.OnPaired(func(own string) error {
+		p, err := adoptAccount(dataDir, own, st, os.Stderr)
+		if err != nil {
+			return err
+		}
+		account.Set(p)
+		dropped, err := schedStore.Rebind(p.Dir, time.Now())
+		for _, e := range dropped {
+			fmt.Fprintf(os.Stderr, "serve: dropped schedule %s — its fire time passed while this account was not being served\n", e.ID)
+		}
+		return err
+	})
+
+	// A logout, from the phone or from here, deletes the account's stored
+	// data outright — and with it every pending draft and scheduled send,
+	// whose previews name its contacts and quote its text, and whatever
+	// the dashboard cached about the account. The dashboard is built
+	// later, in the http branch, hence the pointer.
+	var dash atomic.Pointer[dashboard.Handler]
+	br.OnLoggedOut(func(own string) {
+		g.ClearDrafts()
+		schedGate.ClearDrafts()
+		if err := schedStore.Clear(); err != nil {
+			fmt.Fprintf(os.Stderr, "serve: clear scheduled sends after the logout: %v\n", err)
+		}
+		if d := dash.Load(); d != nil {
+			d.ForgetAccount()
+		}
+		if err := wipeAccount(dataDir, own, st, os.Stderr); err != nil {
+			fmt.Fprintf(os.Stderr, "serve: %v\n", err)
+		}
+		// Everything else account-bound parks on the pending directory
+		// with the store, so nothing written from here on — a download, a
+		// backup, a schedule — re-seeds the directory just wiped, and the
+		// wiped account's trust list stops answering for whoever pairs
+		// next.
+		if p, err := accounts.For(dataDir, ""); err != nil {
+			fmt.Fprintf(os.Stderr, "serve: park on the pending account after the logout: %v\n", err)
+		} else {
+			if err := sessiontrust.Open(p.Dir).ClearAtStartup(); err != nil {
+				fmt.Fprintf(os.Stderr, "serve: %v\n", err)
+			}
+			account.Set(p)
+			if _, err := schedStore.Rebind(p.Dir, time.Now()); err != nil {
+				fmt.Fprintf(os.Stderr, "serve: %v\n", err)
+			}
+		}
+	})
 	runner := schedule.NewRunner(schedStore, func(ctx context.Context, d gate.Delivery) error {
+		// A due send while nothing confirms the link — a reconnect in
+		// progress, a logout under way — waits rather than failing and
+		// being dropped; the runner retries shortly.
+		if !br.Ready() {
+			return schedule.ErrNotReady
+		}
 		_, err := g.DeliverScheduled(ctx, d)
 		return err
 	}, os.Stderr)
@@ -183,7 +261,7 @@ func runServe(args []string) int {
 		LastEventAt: br.LastEventAt, OpenedAt: br.OpenedAt,
 		IngestErrors: br.IngestErrors, LastDisconnect: br.LastDisconnect,
 	}
-	server := mcpserv.New(st, config.NewScopeReader(dataDir, acct.Dir), br, g, &mcpserv.Scheduler{Gate: schedGate, Store: schedStore}, acct.Dir, doc,
+	server := mcpserv.New(st, config.NewScopeReaderAt(dataDir, account.Dir), br, g, &mcpserv.Scheduler{Gate: schedGate, Store: schedStore}, account.Dir, doc,
 		newFeedbackFiler(cfg, dataDir, *httpAddr))
 
 	if *httpAddr != "" {
@@ -199,9 +277,9 @@ func runServe(args []string) int {
 			fmt.Fprintf(os.Stderr, "serve: generated HTTP bearer token: %s\n", token)
 		}
 		// The listener comes up BEFORE pairing so the dashboard's QR page
-		// is reachable exactly when the user needs it. Store-backed read
-		// tools serve local data meanwhile; live/send tools fail with the
-		// "no longer paired" category error until the connect lands. The
+		// is reachable exactly when the user needs it. Reads stay locked
+		// (store.ErrLocked) and live/send tools fail with the "no longer
+		// paired" category error until the connect lands. The
 		// connect is retried until it does land: a service started at
 		// login routinely wins the race against the network, and a single
 		// attempt would leave the process paired-but-offline for good.
@@ -211,27 +289,21 @@ func runServe(args []string) int {
 			}, os.Stderr, connectRetryFirst, connectRetryCap)
 		}()
 
-		dash := dashboard.New(dashboard.Deps{
+		dashH := dashboard.New(dashboard.Deps{
 			Ctx: ctx, Store: st, Bridge: br, Gate: g, Sched: schedStore,
-			DataDir: dataDir, AccountDir: acct.Dir, Token: token, Version: version.String(),
-			OnPaired: func() error {
-				own, err := accounts.Current(dataDir)
-				if err != nil {
-					return err
-				}
-				return attachAccount(dataDir, own, st, os.Stderr)
-			},
+			DataDir: dataDir, AccountDir: account.Dir, Token: token, Version: version.String(),
 			Home: home, BinaryPath: binaryPath, HTTPURL: clientURL(*httpAddr),
 			Doctor: func(dctx context.Context) []doctor.Finding {
 				return doctor.Run(dctx, doctor.Env{
-					DataDir: dataDir, AccountDir: acct.Dir, BinaryPath: binaryPath, Home: home, Store: st,
+					DataDir: dataDir, AccountDir: account.Dir(), BinaryPath: binaryPath, Home: home, Store: st,
 					NeedsPairing: br.NeedsPairing, LoggedIn: br.LoggedIn,
 					LastEventAt: br.LastEventAt, OpenedAt: br.OpenedAt,
 					IngestErrors: br.IngestErrors, LastDisconnect: br.LastDisconnect,
 				})
 			},
 		})
-		return runHTTP(ctx, server, dash, *httpAddr, token, os.Stderr)
+		dash.Store(dashH)
+		return runHTTP(ctx, server, dashH, *httpAddr, token, os.Stderr)
 	}
 
 	// stdio answers MCP straight away, paired or not. An unpaired server
@@ -366,7 +438,7 @@ func retryConnect(ctx context.Context, connect func(context.Context) error, errO
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		_, _ = fmt.Fprintf(errOut, "serve: %v — retrying in %s (the server stays up and keeps answering MCP meanwhile)\n", err, delay)
+		_, _ = fmt.Fprintf(errOut, "serve: %v — retrying in %s (the server stays up and keeps answering MCP meanwhile; stored messages stay locked until the connection lands)\n", err, delay)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()

@@ -1,10 +1,13 @@
 package bridge
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
+	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
 	"go.mau.fi/whatsmeow/proto/waHistorySync"
 	"go.mau.fi/whatsmeow/types"
@@ -15,6 +18,103 @@ import (
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/store"
 )
 
+// keepAliveMissesToLock is how many consecutive unanswered keepalives make
+// the link unconfirmed. whatsmeow pings every 20-30 seconds.
+const keepAliveMissesToLock = 2
+
+// Bounds for confirmLink: each request's timeout, and the waits between
+// requests, which start at confirmRetryFirst and double up to
+// confirmRetryCap. Variables so tests need not wait.
+var (
+	confirmLinkTimeout = 30 * time.Second
+	confirmRetryFirst  = 5 * time.Second
+	confirmRetryCap    = time.Minute
+)
+
+// errNoSocket is probeLink's answer while the client has no socket.
+var errNoSocket = errors.New("no socket")
+
+// probeLink sends an authenticated request on cl: the block list fetch,
+// the cheapest public request that needs a logged-in socket. Its answer
+// is discarded; that there is one is the point.
+func probeLink(ctx context.Context, cl *whatsmeow.Client) error {
+	if !cl.IsConnected() {
+		return errNoSocket
+	}
+	_, err := cl.GetBlocklist(ctx)
+	return err
+}
+
+// lockLink locks reads for a reason the connection gave (category, one of
+// the fixed strings Status documents) and returns the lock's sequence
+// number for confirmLink. keepAlive marks a lock the keepalives raised,
+// the one a KeepAliveRestored may lift.
+func (b *Bridge) lockLink(category string, keepAlive bool) uint64 {
+	b.lockMu.Lock()
+	defer b.lockMu.Unlock()
+	seq := b.lockSeq.Add(1)
+	b.noteDisconnect(category)
+	b.keepAliveLocked.Store(keepAlive) // before the state, so no gap wears the flag wrongly
+	b.setState(stConnecting)
+	return seq
+}
+
+// liftLock moves the state from connecting to connected if still holds,
+// as one step against lockLink: both run under lockMu, and the state
+// changes only by compare-and-swap, so a lock raised (or a logout's
+// unpaired state set) by anything else in the meantime is never undone.
+func (b *Bridge) liftLock(still func() bool) {
+	b.lockMu.Lock()
+	defer b.lockMu.Unlock()
+	if !still() {
+		return
+	}
+	if b.state.CompareAndSwap(int32(stConnecting), int32(stConnected)) {
+		b.stateSince.Store(time.Now().Unix())
+		b.keepAliveLocked.Store(false)
+	}
+}
+
+// confirmLink lifts lock seq once WhatsApp answers a request on cl, the
+// client current when the lock was raised: an answer is WhatsApp
+// confirming the socket, the same evidence a Connected or a
+// KeepAliveRestored is. It asks again, with growing waits, until it gets
+// an answer, or until the lock has been superseded (a later lock, another
+// client, a state other than connecting, which a Connected or a logout
+// sets), or the bridge closes.
+//
+// This is what lets a lock be raised whenever there is doubt. whatsmeow
+// dispatches Disconnected and KeepAliveTimeout from goroutines, so either
+// can land after the socket it was about has been replaced by a healthy
+// one whose Connected has already come and gone; nothing would ever lift
+// such a lock, and no timestamp tells the two sockets apart reliably.
+// Asking the current socket does.
+func (b *Bridge) confirmLink(cl *whatsmeow.Client, seq uint64) {
+	probe := b.probe
+	if probe == nil {
+		probe = probeLink
+	}
+	wait := confirmRetryFirst
+	for {
+		if b.wa() != cl || b.lockSeq.Load() != seq || connState(b.state.Load()) != stConnecting {
+			return
+		}
+		ctx, cancel := context.WithTimeout(b.openCtx, confirmLinkTimeout)
+		err := probe(ctx, cl)
+		cancel()
+		if err == nil {
+			b.liftLock(func() bool { return b.wa() == cl && b.lockSeq.Load() == seq })
+			return
+		}
+		select {
+		case <-b.openCtx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, confirmRetryCap)
+	}
+}
+
 // handleEvent is the whatsmeow event handler registered by Open: a thin
 // dispatcher that decodes each event it recognizes and hands the result to
 // the ingest store. Event types it doesn't recognize are ignored. Ingest
@@ -22,7 +122,9 @@ import (
 // them to here, and a redelivery of the same WhatsApp event (which
 // whatsmeow does on reconnect for history) repairs a transient write
 // failure via the idempotent upserts. It performs no network I/O itself:
-// every case below only decodes evt and writes to the store.
+// every case below only decodes evt and writes to the store, except that
+// a lock (a Disconnected, missed keepalives) starts confirmLink's requests
+// on a goroutine of its own.
 func (b *Bridge) handleEvent(raw any) {
 	// Every event, recognized below or not, proves the pipeline is alive.
 	b.lastEventAt.Store(time.Now().Unix())
@@ -54,6 +156,7 @@ func (b *Bridge) handleEvent(raw any) {
 		if !b.everConnected.CompareAndSwap(false, true) {
 			b.reconnects.Add(1)
 		}
+		b.rememberPaired()
 		b.setState(stConnected)
 	case *events.OfflineSyncCompleted:
 		b.offlineSyncSeq.Store(b.catchUpSeq.Add(1))
@@ -64,25 +167,71 @@ func (b *Bridge) handleEvent(raw any) {
 		_, _ = fmt.Fprintf(b.diag,
 			"whatsapp: logged out by the server (reason %v, on_connect=%v) — the device store has been cleared and this install is no longer paired; run `whatsapp-connect-mcp setup` to pair again\n",
 			evt.Reason, evt.OnConnect)
-		b.noteDisconnect("logged_out")
-		b.setState(stUnpaired)
-		// whatsmeow has already deleted the device; rebuild on a fresh
-		// unpaired one so this same Bridge (the pointer mcpserv and gate
-		// hold) can pair and reconnect without a process restart.
-		b.reinitAfterLogout()
+		// whatsmeow has already deleted the device; loggedOut wipes the
+		// account and rebuilds on a fresh unpaired one so this same Bridge
+		// (the pointer mcpserv and gate hold) can pair and reconnect without
+		// a process restart. Its error is already on the diagnostic stream.
+		// Not waited for: reads are locked when it returns, and the wipe
+		// must not hold whatsmeow's event dispatch.
+		_ = b.loggedOut()
 	case *events.StreamReplaced:
 		_, _ = fmt.Fprintln(b.diag,
 			"whatsapp: stream replaced — another process connected with this same session, and this connection is now dead; if this repeats, find and stop the other process")
 		b.noteDisconnect("stream_replaced")
 		b.setState(stOffline)
 	case *events.Disconnected:
-		b.noteDisconnect("disconnected")
-		b.setState(stConnecting)
+		// After a logout the bridge is unpaired, and a Disconnected from the
+		// socket Logout closed must not turn that back into "connecting":
+		// nothing would ever set the state again.
+		if connState(b.state.Load()) == stUnpaired {
+			break
+		}
+		// Reads lock on every Disconnected, and only a confirmed link
+		// opens them again. whatsmeow keeps IsLoggedIn true across a drop,
+		// so it cannot tell an authenticated new socket from one still
+		// logging in, and this event can land after the new socket's
+		// Connected: confirmLink asks the current socket instead.
+		seq := b.lockLink("disconnected", false)
 		_, _ = fmt.Fprintln(b.diag, "whatsapp: connection lost — reconnecting automatically")
+		go b.confirmLink(b.wa(), seq)
 	case *events.KeepAliveTimeout:
-		b.noteDisconnect("keepalive_timeout")
-		b.setState(stConnecting)
-		_, _ = fmt.Fprintln(b.diag, "whatsapp: server stopped answering keepalives — reconnecting")
+		// One unanswered ping is a blip: whatsmeow keeps the socket and
+		// keeps delivering on it. Two in a row (some 50 seconds of silence)
+		// is a link nothing has confirmed, so reads lock. This is the only
+		// signal for a socket that died quietly — a laptop back from sleep,
+		// a NAT that dropped the flow: whatsmeow forces its own reconnect
+		// after three minutes of misses and dispatches no Disconnected for
+		// it, so waiting for that would leave the store open the whole way.
+		// A timeout can also come from a socket since replaced (whatsmeow
+		// dispatches these from a goroutine, and its forced reconnect can
+		// land first), and LastSuccess cannot reliably tell: a socket that
+		// dies right after logging in reports one older than its own
+		// Connected. So two misses always lock, and confirmLink lifts the
+		// lock if the current socket answers.
+		if evt.ErrorCount >= keepAliveMissesToLock && connState(b.state.Load()) == stConnected {
+			seq := b.lockLink("keepalive_timeout", true)
+			_, _ = fmt.Fprintf(b.diag, "whatsapp: server has not answered %d keepalives — reads locked until it does or the connection is remade\n", evt.ErrorCount)
+			go b.confirmLink(b.wa(), seq)
+		}
+	case *events.KeepAliveRestored:
+		// A ping answered again on the same authenticated socket — no
+		// Connected will follow, so this is the way back. Only the lock the
+		// keepalives raised is lifted: one raised since by any other route
+		// (a real disconnect, a new Connect, a logout) cleared the flag.
+		// Under lockMu, and as a compare-and-swap on the state, so a
+		// Disconnected (dispatched concurrently with this) cannot raise
+		// its lock between the check and the change and have it undone.
+		b.liftLock(func() bool { return b.keepAliveLocked.Load() })
+	case *events.PairSuccess:
+		// The account is known from this instant — whatsmeow has stored the
+		// identity and will now reconnect, and the link-time history sync
+		// follows on that connection. Remembering it here, not at the
+		// Connected event (which whatsmeow dispatches from a goroutine
+		// after further round-trips, by which time sync nodes are already
+		// being handled), is what has the paired hook — the store attach —
+		// and the end of the post-logout ingest pause in place for the
+		// first of those writes.
+		b.rememberPaired()
 	case *events.ConnectFailure:
 		b.noteDisconnect("connect_failure")
 		b.setState(stOffline)

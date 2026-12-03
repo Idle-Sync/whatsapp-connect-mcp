@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/config"
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/store"
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/target"
 )
 
@@ -29,6 +30,14 @@ type scopeRow struct {
 // undone by the first message that talked one into widening it. That is
 // the same rule config.json's trust list already follows.
 func (h *Handler) handleScope(w http.ResponseWriter, r *http.Request) {
+	// Locked like every read, and for writes too: while WhatsApp has not
+	// confirmed the link (after a logout, the account is the pending one)
+	// a grant or scope change would land in a file the next pairing
+	// replaces, and be lost without a word.
+	if err := h.locked(); err != nil {
+		h.storeError(w, err, "")
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		cfg, err := config.LoadFor(h.deps.DataDir, h.accountDir())
@@ -40,9 +49,14 @@ func (h *Handler) handleScope(w http.ResponseWriter, r *http.Request) {
 		if cfg.ScopeActive() {
 			mode = config.ScopeAllowlist
 		}
+		rows, err := h.scopeRows(cfg.ReadableChats)
+		if err != nil {
+			h.storeError(w, err, "store unavailable")
+			return
+		}
 		h.writeJSON(w, http.StatusOK, map[string]any{
 			"mode":  mode,
-			"chats": h.scopeRows(cfg.ReadableChats),
+			"chats": rows,
 		})
 	case http.MethodPost:
 		h.mutating(h.handleScopeAdd)(w, r)
@@ -51,17 +65,23 @@ func (h *Handler) handleScope(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// scopeRows decorates the configured JIDs with their chat names.
-func (h *Handler) scopeRows(jids []string) []scopeRow {
+// scopeRows decorates the configured JIDs with their chat names. A locked
+// store is returned as the error it is: rendering every allowed chat as
+// "unknown" would invite the user to prune entries that are fine.
+func (h *Handler) scopeRows(jids []string) ([]scopeRow, error) {
 	out := make([]scopeRow, 0, len(jids))
 	for _, jid := range jids {
 		row := scopeRow{JID: jid}
-		if chat, ok, err := h.deps.Store.Chat(jid); err == nil && ok {
+		chat, ok, err := h.deps.Store.Chat(jid)
+		if errors.Is(err, store.ErrLocked) {
+			return nil, err
+		}
+		if err == nil && ok {
 			row.Name, row.Known = chat.Name, true
 		}
 		out = append(out, row)
 	}
-	return out
+	return out, nil
 }
 
 // handleScopeAdd takes either a mode change or a chat to allow. Adding a
@@ -125,6 +145,10 @@ func (h *Handler) handleScopeRemove(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if err := h.locked(); err != nil {
+		h.storeError(w, err, "")
+		return
+	}
 	jid, err := url.PathUnescape(strings.TrimPrefix(r.URL.Path, "/api/scope/"))
 	if err != nil {
 		h.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad jid"})
@@ -182,7 +206,7 @@ func (h *Handler) resolveOrOffer(w http.ResponseWriter, input string) (string, b
 		})
 		return "", false
 	}
-	h.writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "lookup failed"})
+	h.storeError(w, err, "lookup failed")
 	return "", false
 }
 
@@ -190,14 +214,19 @@ func (h *Handler) resolveOrOffer(w http.ResponseWriter, input string) (string, b
 // when no account directory was wired, which config.LoadFor and SaveFor
 // read as "keep everything in one config.json" — the pre-accounts
 // behaviour an unpaired install and the tests rely on.
-func (h *Handler) accountDir() string { return h.deps.AccountDir }
+func (h *Handler) accountDir() string {
+	if h.deps.AccountDir == nil {
+		return ""
+	}
+	return h.deps.AccountDir()
+}
 
 // accountFiles is where this account's media and backups are written.
 // Unlike accountDir it falls back to the data directory, because a path is
 // needed either way and the flat layout is where those files used to live.
 func (h *Handler) accountFiles() string {
-	if h.deps.AccountDir != "" {
-		return h.deps.AccountDir
+	if dir := h.accountDir(); dir != "" {
+		return dir
 	}
 	return h.deps.DataDir
 }

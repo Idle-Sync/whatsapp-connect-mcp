@@ -26,7 +26,7 @@ func connectTestClient(t *testing.T, configure func(*mcp.Server)) *mcp.ClientSes
 	fb := feedback.New(feedback.Options{DataDir: t.TempDir(), Token: func(context.Context) (string, error) {
 		return "", feedback.ErrNoCredentials
 	}})
-	server := New(&fakeStore{}, nil, &fakeLive{}, nil, &Scheduler{Store: sched}, t.TempDir(), DoctorEnv{}, fb)
+	server := New(&fakeStore{}, nil, &fakeLive{}, nil, &Scheduler{Store: sched}, func() string { return t.TempDir() }, DoctorEnv{}, fb)
 	if configure != nil {
 		configure(server)
 	}
@@ -167,7 +167,7 @@ func TestEveryParameterHasDescription(t *testing.T) {
 // TestFeedbackDisabledLeavesToolOut: the feedback_disabled setting reaches
 // New as a nil filer, and the tool is then absent, not merely refusing.
 func TestFeedbackDisabledLeavesToolOut(t *testing.T) {
-	server := New(&fakeStore{}, nil, &fakeLive{}, nil, nil, t.TempDir(), DoctorEnv{}, nil)
+	server := New(&fakeStore{}, nil, &fakeLive{}, nil, nil, func() string { return t.TempDir() }, DoctorEnv{}, nil)
 	serverT, clientT := mcp.NewInMemoryTransports()
 	ss, err := server.Connect(context.Background(), serverT, nil)
 	if err != nil {

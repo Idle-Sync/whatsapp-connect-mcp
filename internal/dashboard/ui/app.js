@@ -164,21 +164,50 @@ let lastStatus = null;
 async function refreshStatus() {
   try {
     const s = await api("/api/status");
+    const justLocked = Boolean(s.locked) && !(lastStatus && lastStatus.locked);
+    const justUnlocked = !s.locked && Boolean(lastStatus && lastStatus.locked);
     lastStatus = s;
     document.getElementById("state-name").textContent = s.state;
     document.getElementById("state").className = "badge " + s.state;
     document.getElementById("pulse").className = "pulse " + s.state;
     document.getElementById("version").textContent = "v" + s.version;
-    statusLine(s.messages + " messages · " + s.chats + " chats" + (s.since ? " · " + s.state + " " + ago(s.since) : ""));
+    // Locked means WhatsApp has not confirmed the link on this connection,
+    // so nothing stored may be shown — say that, not "0 messages".
+    // A pairing this run could not take up is locked for that reason, not
+    // for want of a confirmed link: say which.
+    if (s.locked && s.pair_error) statusLine("locked — paired, but this account can't be served yet: " + s.pair_error);
+    else if (s.locked) statusLine("locked — stored messages can't be shown until WhatsApp confirms this device is still linked" + (s.since ? " · " + s.state + " " + ago(s.since) : ""));
+    else statusLine(s.messages + " messages · " + s.chats + " chats" + (s.since ? " · " + s.state + " " + ago(s.since) : ""));
 
     const t = document.getElementById("status-table");
     t.replaceChildren();
     row(t, ["state", s.state + "  (for " + ago(s.since) + ")"]);
+    if (s.locked) row(t, ["reads", s.pair_error ? "locked: this account can't be served yet (" + s.pair_error + ")" : "locked until WhatsApp confirms the link"], "fail");
+    // What was already on screen came from the store; once that is locked
+    // (or gone — a logout wipes it) the page must not keep showing it.
+    if (justLocked) {
+      currentChat = null;
+      search.q = "";
+      empty(document.getElementById("messages-list"), "locked — stored messages can't be shown until WhatsApp confirms this device is still linked");
+      loadChats();
+      loadDrafts();
+      loadSchedules();
+      loadTrust();
+      loadScope();
+    }
+    // And back: the "locked" placeholders must not outlive the lock.
+    if (justUnlocked) {
+      loadChats();
+      loadDrafts();
+      loadSchedules();
+      loadTrust();
+      loadScope();
+    }
     row(t, ["last event", s.last_event ? ago(s.last_event) + " ago" : "none yet"]);
     row(t, ["reconnects", String(s.reconnects)]);
     row(t, ["ingest errors", String(s.ingest_errors)], s.ingest_errors > 0 ? "fail" : "");
     if (s.last_disconnect) row(t, ["last disconnect", s.last_disconnect]);
-    row(t, ["stored", s.chats + " chats · " + s.messages + " messages · " + s.contacts + " contacts · " + s.calls + " calls"]);
+    if (!s.locked) row(t, ["stored", s.chats + " chats · " + s.messages + " messages · " + s.contacts + " contacts · " + s.calls + " calls"]);
     if (!document.getElementById("tab-pair").hidden) renderPair(s);
     return s;
   } catch (e) { return null; }
@@ -516,7 +545,9 @@ async function loadOlder() {
     }
     chat.moreOlder = Boolean(page.more);
   } catch (e) {
-    // leave moreOlder set so a later scroll retries
+    // leave moreOlder set so a later scroll retries; a lock replaces the
+    // pane, since nothing on it may be shown any more either
+    if (e.body && e.body.locked && currentChat === chat) empty(document.getElementById("messages-list"), errorMessage(e));
   } finally {
     chat.loadingOlder = false;
   }
@@ -581,7 +612,7 @@ async function openChat(jid, name, isGroup) {
     currentChat.lastDay = renderMessages(name, page.messages, isGroup, true);
   } catch (e) {
     currentChat = null;
-    empty(document.getElementById("messages-list"), "Couldn't load messages.");
+    empty(document.getElementById("messages-list"), e.body && e.body.locked ? errorMessage(e) : "Couldn't load messages.");
   }
 }
 
@@ -602,7 +633,7 @@ async function jumpTo(jid, id, name, isGroup) {
     requestAnimationFrame(() => requestAnimationFrame(() => hit.scrollIntoView({ block: "center" })));
   } catch (e) {
     currentChat = null;
-    empty(list, "Couldn't open that message.");
+    empty(list, e.body && e.body.locked ? errorMessage(e) : "Couldn't open that message.");
   }
 }
 
@@ -679,7 +710,8 @@ async function loadChats() {
   const list = document.getElementById("chats-list");
   if (!search.q) skeleton(list, 8, "3rem");
   let chats;
-  try { chats = await api("/api/chats?limit=50"); } catch (e) { if (!search.q) empty(list, "Couldn't load chats."); return; }
+  // A locked store says why in its own words; anything else is the fixed line.
+  try { chats = await api("/api/chats?limit=50"); } catch (e) { if (!search.q) empty(list, e.body && e.body.locked ? errorMessage(e) : "Couldn't load chats."); return; }
   lastChats = chats;
   if (!search.q) renderChatList(chats);
 }
@@ -824,7 +856,7 @@ function runSearch(immediate) {
     if (search.scope === "chat" && currentChat) url += "&chat=" + encodeURIComponent(currentChat.jid);
     let rows;
     try { rows = await api(url); } catch (e) {
-      if (seq === search.seq) empty(list, "Search failed. Try again.");
+      if (seq === search.seq) empty(list, e.body && e.body.locked ? errorMessage(e) : "Search failed. Try again.");
       return;
     }
     if (seq !== search.seq) return;
@@ -932,7 +964,7 @@ async function loadScope() {
   const ul = document.getElementById("scope-list");
   skeleton(ul, 2, "2.4rem");
   let data;
-  try { data = await api("/api/scope"); } catch (e) { empty(ul, "Couldn't load the readable-chat list."); return; }
+  try { data = await api("/api/scope"); } catch (e) { empty(ul, e.body && e.body.locked ? errorMessage(e) : "Couldn't load the readable-chat list."); return; }
 
   const chats = data.chats || [];
   const banner = scopeBanner(data.mode, chats.length);
@@ -1084,7 +1116,7 @@ async function loadTrust() {
   const ul = document.getElementById("trust-list");
   skeleton(ul, 3, "2.4rem");
   let jids;
-  try { jids = await api("/api/trust"); } catch (e) { empty(ul, "Couldn't load the trust list."); return; }
+  try { jids = await api("/api/trust"); } catch (e) { empty(ul, e.body && e.body.locked ? errorMessage(e) : "Couldn't load the trust list."); return; }
   ul.replaceChildren();
   if (jids.length === 0) { empty(ul, "No trusted contacts. Every send drafts first."); return; }
   for (const j of jids) {
