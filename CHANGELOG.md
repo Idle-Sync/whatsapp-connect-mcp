@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-04
+
 ### Fixed
 
 - **Claude Desktop works with the http transport, and `doctor` stops
