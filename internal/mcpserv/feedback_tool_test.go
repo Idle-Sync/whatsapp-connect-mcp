@@ -234,6 +234,35 @@ func TestKnownNamesKeepsEveryNameOfAMatchedJID(t *testing.T) {
 	}
 }
 
+// TestAgentExFeedbackKeepsOrdinaryWords: "the", "and" and "whatsapp" stay
+// readable although a contact's or WhatsApp's own account's name holds
+// them; a contact's other name parts are still taken out in any case.
+func TestAgentExFeedbackKeepsOrdinaryWords(t *testing.T) {
+	st := &namesStore{names: []store.KnownName{
+		{JID: "0@s.whatsapp.net", Name: "WhatsApp"},
+		{JID: "1@s.whatsapp.net", Name: "Rahul Computer", Contact: true},
+		{JID: "2@s.whatsapp.net", Name: "The Corner Shop", Contact: true},
+		{JID: "3@s.whatsapp.net", Name: "Bread And Butter", Contact: true},
+	}}
+	d, _ := newFeedbackDeps(t, st, func(context.Context) (string, error) { return "tok", nil })
+	in := feedbackInput{
+		Kind: "bug", Title: "doctor fails a working whatsapp entry",
+		WhatHappened: "The server runs on this computer and the client lists the tools. " +
+			"And the whatsapp-connect-mcp binary is fine. Rahul saw it too, rahul said.",
+		Expected: "doctor passes the entry.",
+	}
+	text := callFeedback(t, d, in)
+	for _, want := range []string{"The server runs on this [name] and the client lists the tools.",
+		"And the whatsapp-connect-mcp binary", "working whatsapp entry", "[name] saw it too, [name] said"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("draft lacks %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(strings.ToLower(text), "rahul") {
+		t.Errorf("draft leaks a contact name:\n%s", text)
+	}
+}
+
 // namesStore returns a fixed KnownNames list.
 type namesStore struct {
 	fakeStore

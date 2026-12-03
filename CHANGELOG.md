@@ -68,6 +68,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does not go out at three. One held back only by the rate limit is still
   sent, however late.
 
+### Fixed
+
+- **Claude Desktop works with the http transport, and `doctor` stops
+  calling its bridge broken.** Claude Desktop skips a config entry that
+  has a url and no command, so `setup` and the dashboard now write an
+  `npx mcp-remote` bridge to the shared server for it, with the bearer
+  token in the entry's `env` rather than its arguments. `doctor` and the
+  dashboard read such a bridge, hand-written ones included, as the http
+  transport instead of a broken stdio entry, and report the url-only
+  entry earlier versions wrote for Claude Desktop as broken: run `setup`
+  again (or remove and add Claude Desktop in the dashboard) to replace it.
+  The dashboard runs inside the background service, whose PATH may not
+  reach `npx`; when it does not, run `setup` from a terminal instead.
+- **`agent_ex_feedback` no longer blanks out "the", "and" or "whatsapp" as
+  `[name]`.** A few words that are no one's name ("the", "and", "for",
+  "with" and the like) are no longer taken out as a part of a contact's
+  name, and the name of WhatsApp's own service account, "WhatsApp", is no
+  longer redacted. Any other part of a contact's name is still taken out
+  wherever it appears, so a contact saved as "Rahul Computer" still
+  blanks "computer".
+
 ## [0.4.2] - 2026-12-02
 
 ### Changed
