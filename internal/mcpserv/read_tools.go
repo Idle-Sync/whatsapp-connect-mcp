@@ -655,7 +655,7 @@ func sanitizeMediaFilename(filename string) (string, error) {
 // WhatsApp-derived display data (sender-declared filename and kind) callers
 // must keep inside the untrusted-data banner; savedPath is this server's
 // own output and belongs outside it.
-func (d *toolDeps) downloadOne(ctx context.Context, chatJID, destDir, messageID string) (bannerRow, savedPath string, err error) {
+func (d *toolDeps) downloadOne(ctx context.Context, since uint64, chatJID, destDir, messageID string) (bannerRow, savedPath string, err error) {
 	ref, filename, kind, err := d.st.MessageMediaRef(chatJID, messageID)
 	if err != nil {
 		return "", "", err
@@ -666,7 +666,7 @@ func (d *toolDeps) downloadOne(ctx context.Context, chatJID, destDir, messageID 
 		return "", "", err
 	}
 
-	path, err := d.live.DownloadMedia(ctx, ref, destDir, savedName)
+	path, err := d.live.DownloadMedia(ctx, since, ref, destDir, savedName)
 	if err != nil {
 		return "", "", err
 	}
@@ -706,6 +706,9 @@ func (d *toolDeps) downloadMedia(ctx context.Context, _ *mcp.CallToolRequest, in
 		return nil, nil, errors.New("use exactly one of message_id, message_ids, or a time window (before/after, date, window, kind, or limit)")
 	}
 
+	// Taken before the directory is chosen and before any lock check, so
+	// a logout from here on stops every write into that directory.
+	since := d.live.LogoutCount()
 	destDir, err := medianame.ChatDir(d.mediaDir(), in.ChatJID)
 	if err != nil {
 		return nil, nil, err
@@ -714,7 +717,7 @@ func (d *toolDeps) downloadMedia(ctx context.Context, _ *mcp.CallToolRequest, in
 	// The single-id form keeps its original contract: any failure is a tool
 	// error, and the result shape is one banner row plus one saved_path.
 	if in.MessageID != "" {
-		bannerRow, path, err := d.downloadOne(ctx, in.ChatJID, destDir, in.MessageID)
+		bannerRow, path, err := d.downloadOne(ctx, since, in.ChatJID, destDir, in.MessageID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -745,7 +748,7 @@ func (d *toolDeps) downloadMedia(ctx context.Context, _ *mcp.CallToolRequest, in
 	// rest — 17 good downloads must not be lost to 1 broken one.
 	var bannerRows, statusLines []string
 	for _, id := range ids {
-		bannerRow, path, err := d.downloadOne(ctx, in.ChatJID, destDir, id)
+		bannerRow, path, err := d.downloadOne(ctx, since, in.ChatJID, destDir, id)
 		if err != nil {
 			statusLines = append(statusLines, "failed: "+safeMessageIDForEcho(id)+": "+err.Error())
 			continue

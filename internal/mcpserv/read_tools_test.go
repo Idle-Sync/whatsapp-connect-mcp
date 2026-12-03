@@ -263,7 +263,9 @@ func (f *fakeLive) Blocklist(_ context.Context) ([]string, error) {
 
 func (f *fakeLive) MediaKind([]byte) string { return "" }
 
-func (f *fakeLive) DownloadMedia(_ context.Context, _ []byte, destDir, filename string) (string, error) {
+func (f *fakeLive) LogoutCount() uint64 { return 0 }
+
+func (f *fakeLive) DownloadMedia(_ context.Context, _ uint64, _ []byte, destDir, filename string) (string, error) {
 	f.downloadDestDir = destDir
 	f.downloadFilename = filename
 	f.downloadFilenames = append(f.downloadFilenames, filename)

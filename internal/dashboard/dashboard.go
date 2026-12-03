@@ -60,7 +60,8 @@ type Bridge interface {
 	PairQR(ctx context.Context, show func(code string)) error
 	Logout(ctx context.Context) error
 	WaitForCatchUp(ctx context.Context)
-	DownloadMedia(ctx context.Context, ref []byte, destDir, filename string) (string, error)
+	LogoutCount() uint64
+	DownloadMedia(ctx context.Context, since uint64, ref []byte, destDir, filename string) (string, error)
 	ProfilePicture(ctx context.Context, jid string) ([]byte, error)
 	RequestOlderMessages(ctx context.Context, chatJID, msgID string, fromMe bool, ts int64, count int) error
 }

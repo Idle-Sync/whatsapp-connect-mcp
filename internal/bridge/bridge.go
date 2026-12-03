@@ -613,6 +613,13 @@ func (b *Bridge) finishLogout(own string, hook func(string)) error {
 	return nil
 }
 
+// LogoutCount is how many logouts this bridge has seen. A caller that
+// will write account files takes it before its lock check and before it
+// resolves the account's directory, and passes it to DownloadMedia, which
+// writes nothing if a logout has happened since: the directory may be one
+// the wipe has already cleared.
+func (b *Bridge) LogoutCount() uint64 { return b.logoutGen.Load() }
+
 // waitLogouts blocks until every logout started so far has finished its
 // slow part. For tests, and for Close.
 func (b *Bridge) waitLogouts() { b.logouts.Wait() }
@@ -1091,7 +1098,7 @@ func (b *Bridge) RequestOlderMessages(
 // before it is ever joined onto destDir. A caller that has already
 // sanitized filename (e.g. mcpserv's tool boundary) still passes through
 // this same check: DownloadMedia must never trust that a caller did.
-func (b *Bridge) DownloadMedia(ctx context.Context, ref []byte, destDir, filename string) (string, error) {
+func (b *Bridge) DownloadMedia(ctx context.Context, since uint64, ref []byte, destDir, filename string) (string, error) {
 	var msg waE2E.Message
 	if err := proto.Unmarshal(ref, &msg); err != nil {
 		return "", errors.New("invalid media reference")
@@ -1105,12 +1112,12 @@ func (b *Bridge) DownloadMedia(ctx context.Context, ref []byte, destDir, filenam
 	// The fetch is over HTTP and does not depend on the socket, so a
 	// logout can land while it runs, and its wipe can delete destDir
 	// meanwhile. The file is written only if no logout has happened since
-	// the download started, under logoutMu, which the wipe holds: a logout
+	// since, the LogoutCount the caller took before its own lock check and
+	// before it chose destDir, under logoutMu, which the wipe holds: a logout
 	// after the check waits for the write and then deletes the file with
 	// the rest, and one before it is seen here. Otherwise the logged-out
 	// account's media would be written back after the wipe reported
 	// success, in a directory nothing revisits.
-	gen := b.logoutGen.Load()
 	download := b.download
 	if download == nil {
 		download = b.downloadMessage
@@ -1122,7 +1129,7 @@ func (b *Bridge) DownloadMedia(ctx context.Context, ref []byte, destDir, filenam
 
 	b.logoutMu.Lock()
 	defer b.logoutMu.Unlock()
-	if b.logoutGen.Load() != gen {
+	if b.logoutGen.Load() != since {
 		return "", store.ErrLocked
 	}
 	if err := os.MkdirAll(destDir, 0o700); err != nil {
