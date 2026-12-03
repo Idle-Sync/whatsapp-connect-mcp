@@ -63,6 +63,14 @@ const (
 // and two-letter names would match inside ordinary words.
 const minNameLen = 3
 
+// notNameParts are words never taken out as a part of a person's name, so
+// a contact saved as "The Corner Shop" cannot blank "the" from a report.
+// Only words that are no one's name belong here: each entry is a gap.
+var notNameParts = map[string]bool{
+	"the": true, "and": true, "for": true, "with": true, "from": true, "into": true,
+	"this": true, "that": true, "not": true, "are": true, "was": true, "were": true,
+}
+
 // redactor removes private details from free text, counting what it
 // removed so the preview can say so.
 type redactor struct {
@@ -77,12 +85,16 @@ type redactor struct {
 // part of them: "Priya Shah" also takes out "Priya" and "Shah", since a
 // report saying "Priya's messages" names her just as well). Group and
 // chat names are not split, because their parts are ordinary words such
-// as "Family" or "Team".
+// as "Family" or "Team". Parts skip notNameParts.
 func newRedactor(names, people []string) *redactor {
 	all := append([]string(nil), names...)
 	for _, p := range people {
 		all = append(all, p)
-		all = append(all, strings.FieldsFunc(p, func(r rune) bool { return !unicode.IsLetter(r) })...)
+		for _, w := range strings.FieldsFunc(p, func(r rune) bool { return !unicode.IsLetter(r) }) {
+			if !notNameParts[strings.ToLower(w)] {
+				all = append(all, w)
+			}
+		}
 	}
 	seen := make(map[string]bool, len(all))
 	kept := make([]string, 0, len(all))

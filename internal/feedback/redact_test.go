@@ -99,6 +99,22 @@ func TestRedactPeopleByPart(t *testing.T) {
 	}
 }
 
+// TestRedactPartsSkipNotNameParts: "the" and "and" in a contact's name do
+// not blank those words; every other part, and the whole name, still
+// match in any case.
+func TestRedactPartsSkipNotNameParts(t *testing.T) {
+	r := newRedactor(nil, []string{"The Corner Shop", "Bread And Butter", "Priya Shah", "Nor Aishah", "Than Htut", "Kelvin Lee"})
+	got := r.text("The shop and the bread: asked for priya's messages; Nor called, Than visited, \u212aELVIN wrote, the corner shop too.")
+	want := "The [name] and the [name]: asked for [name]'s messages; [name] called, [name] visited, [name] wrote, [name] too."
+	if got != want {
+		t.Fatalf("got  %q\nwant %q", got, want)
+	}
+	// A whole name is never skipped, even one that is a skipped part.
+	if got := newRedactor(nil, []string{"The"}).text("The end"); got != "[name] end" {
+		t.Fatalf("whole name %q", got)
+	}
+}
+
 // TestRedactNamesAroundCaseChangingLetters: letters whose lowercase form
 // has a different byte length must neither crash redaction nor shift
 // where it cuts.

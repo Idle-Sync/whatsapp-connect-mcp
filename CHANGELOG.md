@@ -20,6 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   again (or remove and add Claude Desktop in the dashboard) to replace it.
   The dashboard runs inside the background service, whose PATH may not
   reach `npx`; when it does not, run `setup` from a terminal instead.
+- **`agent_ex_feedback` no longer blanks out "the", "and" or "whatsapp" as
+  `[name]`.** A few words that are no one's name ("the", "and", "for",
+  "with" and the like) are no longer taken out as a part of a contact's
+  name, and the name of WhatsApp's own service account, "WhatsApp", is no
+  longer redacted. Any other part of a contact's name is still taken out
+  wherever it appears, so a contact saved as "Rahul Computer" still
+  blanks "computer".
 
 ## [0.4.2] - 2026-12-02
 
