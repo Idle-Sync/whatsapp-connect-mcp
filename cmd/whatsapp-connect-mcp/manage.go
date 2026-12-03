@@ -457,12 +457,12 @@ func runReset(args []string) int {
 // present. Sidecar absence is not an error; the main file's is, unless it
 // was never created (nothing to unpair/reset).
 func deleteSQLiteDB(dataDir, name string) error {
-	path := filepath.Join(dataDir, name)
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	files := store.Files(filepath.Join(dataDir, name))
+	if err := os.Remove(files[0]); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("delete %s: %w", name, err)
 	}
-	for _, suffix := range []string{"-wal", "-shm"} {
-		_ = os.Remove(path + suffix)
+	for _, sidecar := range files[1:] {
+		_ = os.Remove(sidecar)
 	}
 	return nil
 }

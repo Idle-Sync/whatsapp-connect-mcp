@@ -19,6 +19,8 @@
 package accounts
 
 import (
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/store"
+
 	"database/sql"
 	"errors"
 	"fmt"
@@ -112,15 +114,18 @@ func (p Paths) SessionTrust() string { return filepath.Join(p.Dir, "session-trus
 // inside an account directory. config.json is absent deliberately: it is
 // split rather than moved, since it holds both account and machine
 // settings — see config.SplitLegacy.
-var legacyNames = map[string]string{
-	"messages.db":     "messages.db",
-	"messages.db-wal": "messages.db-wal",
-	"messages.db-shm": "messages.db-shm",
-	"media":           "media",
-	"backups":         "backups",
-	"schedules.json":  "schedules.json",
-	"session-trust":   "session-trust",
-}
+var legacyNames = func() map[string]string {
+	m := map[string]string{
+		"media":          "media",
+		"backups":        "backups",
+		"schedules.json": "schedules.json",
+		"session-trust":  "session-trust",
+	}
+	for _, f := range store.Files("messages.db") {
+		m[f] = f
+	}
+	return m
+}()
 
 // ErrLegacyOccupied reports that both a pre-0.3.8 file and an account file
 // of the same name exist, so adopting would have to overwrite one.
@@ -234,7 +239,7 @@ func Wipe(p Paths) (removed []string, err error) {
 	deadline := time.Now().Add(removeWait)
 	var failures []error
 	messages := p.Messages()
-	for _, path := range []string{messages, messages + "-wal", messages + "-shm"} {
+	for _, path := range store.Files(messages) {
 		if err := removeRetrying(removeFile, path, deadline); err == nil {
 			removed = append(removed, filepath.Base(path))
 		} else if !errors.Is(err, os.ErrNotExist) {
