@@ -161,7 +161,9 @@ func (f *fakeBridge) ProfilePicture(context.Context, string) ([]byte, error) {
 	return f.avatarData, nil
 }
 
-func (f *fakeBridge) DownloadMedia(_ context.Context, _ []byte, destDir, filename string) (string, error) {
+func (f *fakeBridge) LogoutCount() uint64 { return 0 }
+
+func (f *fakeBridge) DownloadMedia(_ context.Context, _ uint64, _ []byte, destDir, filename string) (string, error) {
 	f.downloadedName = filename
 	if err := os.MkdirAll(destDir, 0o700); err != nil { // #nosec G703 -- test fake writing under t.TempDir
 		return "", err

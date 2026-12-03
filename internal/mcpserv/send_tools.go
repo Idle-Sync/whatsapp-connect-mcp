@@ -181,10 +181,7 @@ type sendMessageInput struct {
 
 func (d *sendDeps) sendMessage(ctx context.Context, _ *mcp.CallToolRequest, in sendMessageInput) (*mcp.CallToolResult, any, error) {
 	delivery := gate.Delivery{Kind: "text", To: in.To, Text: in.Text, QuotedID: in.QuoteMessageID}
-	if err := refuseWhileLocked(d.st); err != nil {
-		return nil, nil, err
-	}
-	res, err := d.g.Submit(ctx, delivery, in.DraftToken, resolveContactName(d.st))
+	res, err := submitLocked(ctx, d.g, d.st, delivery, in.DraftToken)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -203,10 +200,7 @@ func (d *sendDeps) sendMedia(ctx context.Context, _ *mcp.CallToolRequest, in sen
 		return nil, nil, err
 	}
 	delivery := gate.Delivery{Kind: "media", To: in.To, Path: in.Path, Text: in.Caption}
-	if err := refuseWhileLocked(d.st); err != nil {
-		return nil, nil, err
-	}
-	res, err := d.g.Submit(ctx, delivery, in.DraftToken, resolveContactName(d.st))
+	res, err := submitLocked(ctx, d.g, d.st, delivery, in.DraftToken)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -224,10 +218,7 @@ func (d *sendDeps) sendVoiceNote(ctx context.Context, _ *mcp.CallToolRequest, in
 		return nil, nil, err
 	}
 	delivery := gate.Delivery{Kind: "voice", To: in.To, Path: in.Path}
-	if err := refuseWhileLocked(d.st); err != nil {
-		return nil, nil, err
-	}
-	res, err := d.g.Submit(ctx, delivery, in.DraftToken, resolveContactName(d.st))
+	res, err := submitLocked(ctx, d.g, d.st, delivery, in.DraftToken)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -247,10 +238,7 @@ func (d *sendDeps) sendReaction(ctx context.Context, _ *mcp.CallToolRequest, in 
 		return nil, nil, err
 	}
 	delivery := gate.Delivery{Kind: "reaction", To: in.ChatJID, Text: in.Emoji, QuotedID: in.MessageID, Author: author}
-	if err := refuseWhileLocked(d.st); err != nil {
-		return nil, nil, err
-	}
-	res, err := d.g.Submit(ctx, delivery, in.DraftToken, resolveContactName(d.st))
+	res, err := submitLocked(ctx, d.g, d.st, delivery, in.DraftToken)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -266,10 +254,7 @@ type editMessageInput struct {
 
 func (d *sendDeps) editMessage(ctx context.Context, _ *mcp.CallToolRequest, in editMessageInput) (*mcp.CallToolResult, any, error) {
 	delivery := gate.Delivery{Kind: "edit", To: in.ChatJID, QuotedID: in.MessageID, Text: in.Text}
-	if err := refuseWhileLocked(d.st); err != nil {
-		return nil, nil, err
-	}
-	res, err := d.g.Submit(ctx, delivery, in.DraftToken, resolveContactName(d.st))
+	res, err := submitLocked(ctx, d.g, d.st, delivery, in.DraftToken)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -291,10 +276,7 @@ func (d *sendDeps) deleteMessage(ctx context.Context, _ *mcp.CallToolRequest, in
 		return nil, nil, err
 	}
 	delivery := gate.Delivery{Kind: "revoke", To: in.ChatJID, QuotedID: in.MessageID, Author: author}
-	if err := refuseWhileLocked(d.st); err != nil {
-		return nil, nil, err
-	}
-	res, err := d.g.Submit(ctx, delivery, in.DraftToken, resolveContactName(d.st))
+	res, err := submitLocked(ctx, d.g, d.st, delivery, in.DraftToken)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -314,10 +296,7 @@ func (d *sendDeps) createPoll(ctx context.Context, _ *mcp.CallToolRequest, in cr
 		Kind: "poll", To: in.To, Text: in.Question,
 		Options: in.Options, SelectableCount: in.SelectableCount,
 	}
-	if err := refuseWhileLocked(d.st); err != nil {
-		return nil, nil, err
-	}
-	res, err := d.g.Submit(ctx, delivery, in.DraftToken, resolveContactName(d.st))
+	res, err := submitLocked(ctx, d.g, d.st, delivery, in.DraftToken)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -331,10 +310,7 @@ type blockContactInput struct {
 
 func (d *sendDeps) blockContact(ctx context.Context, _ *mcp.CallToolRequest, in blockContactInput) (*mcp.CallToolResult, any, error) {
 	delivery := gate.Delivery{Kind: "block", To: in.JID}
-	if err := refuseWhileLocked(d.st); err != nil {
-		return nil, nil, err
-	}
-	res, err := d.g.Submit(ctx, delivery, in.DraftToken, resolveContactName(d.st))
+	res, err := submitLocked(ctx, d.g, d.st, delivery, in.DraftToken)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -348,10 +324,7 @@ type unblockContactInput struct {
 
 func (d *sendDeps) unblockContact(ctx context.Context, _ *mcp.CallToolRequest, in unblockContactInput) (*mcp.CallToolResult, any, error) {
 	delivery := gate.Delivery{Kind: "unblock", To: in.JID}
-	if err := refuseWhileLocked(d.st); err != nil {
-		return nil, nil, err
-	}
-	res, err := d.g.Submit(ctx, delivery, in.DraftToken, resolveContactName(d.st))
+	res, err := submitLocked(ctx, d.g, d.st, delivery, in.DraftToken)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -433,11 +406,23 @@ func resolveMessageAuthor(st Store, chatJID, id string) (string, error) {
 }
 
 // refuseWhileLocked is the check every send and schedule runs before it
-// builds a delivery: with the store locked (no confirmed WhatsApp
+// submits a delivery: with the store locked (no confirmed WhatsApp
 // connection) the recipient lookup behind the confirmation preview cannot
 // answer, and a draft that names a bare number is exactly the kind of
 // half-answer the lock exists to prevent.
 func refuseWhileLocked(st Store) error { return st.Readable() }
+
+// submitLocked is how a send or schedule tool submits one delivery to its
+// gate: refused while the store is locked, then drafted or committed with
+// the store's contact names in the preview. Every single-delivery tool
+// uses it, so one added later cannot submit around the lock; mark_read,
+// which submits a batch, checks the lock once itself before the loop.
+func submitLocked(ctx context.Context, g *gate.Gate, st Store, d gate.Delivery, draftToken string) (gate.Result, error) {
+	if err := refuseWhileLocked(st); err != nil {
+		return gate.Result{}, err
+	}
+	return g.Submit(ctx, d, draftToken, resolveContactName(st))
+}
 
 // resolveContactName returns the gate's name-resolution closure. The
 // primary lookup is Store.Chat(jid): every send target (a 1:1 recipient or

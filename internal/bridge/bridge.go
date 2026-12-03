@@ -129,11 +129,15 @@ type Bridge struct {
 	// ingestPaused is pausedIngest's condition: set the instant loggedOut
 	// records a logout — before the wipe — and cleared when a pairing is
 	// next remembered. Never set by a mere disconnect, so a reconnect's
-	// catch-up is kept. unservable records that the paired hook refused
-	// the current account, so the reconnects that follow — which remember
-	// the same account again — do not lift the pause either.
+	// catch-up is kept. While pairErr is set the paired hook has refused
+	// the current account, so the reconnects that follow, which remember
+	// the same account again, do not lift the pause either.
 	ingestPaused atomic.Bool
-	unservable   atomic.Bool
+	// pairErr is the paired hook's last refusal, nil once it accepts: the
+	// one record of "this run cannot serve the paired account", read by
+	// Ready on every check and reported through Status so the dashboard
+	// can say why.
+	pairErr atomic.Pointer[string]
 
 	// keepAliveLocked records that the lock in force was raised by missed
 	// keepalives — the one lock a restored keepalive may lift. Cleared by
@@ -152,6 +156,10 @@ type Bridge struct {
 	// probe is the request confirmLink sends; nil means probeLink. A
 	// field so tests can answer it without a socket.
 	probe func(ctx context.Context, cl *whatsmeow.Client) error
+	// confirmFirst, when set, replaces confirmRetryFirst for this bridge:
+	// a field rather than a change to the package value, so a test can
+	// shorten it without racing confirmLink loops other tests left running.
+	confirmFirst time.Duration
 	// download fetches a message's attachment; nil means downloadMessage.
 	// A field so tests can hold a download open across a logout.
 	download func(ctx context.Context, msg *waE2E.Message) ([]byte, error)
@@ -161,10 +169,6 @@ type Bridge struct {
 	// the remembered account changes to a new one. See OnPaired.
 	onLoggedOut func(ownJID string)
 	onPaired    func(ownJID string) error
-	// pairErr is the paired hook's last refusal, "" once it accepts;
-	// reported through Status so the dashboard can show a pairing this
-	// run could not take up. Guarded by clientMu.
-	pairErr string
 	// pairMu serializes remember end to end, hook included: whatsmeow
 	// dispatches PairSuccess and Connected from separate goroutines, and
 	// a second remember for the same account must not lift the ingest
@@ -396,15 +400,9 @@ func (b *Bridge) rememberLocked(own string) {
 	// offers no other occasion): its failure may have been passing (a
 	// file still held open, a disk momentarily full), and a bridge that
 	// never asked again would drop messages for as long as it ran.
-	if hook != nil && (changed || b.unservable.Load()) {
+	if hook != nil && (changed || b.unservable()) {
 		err := hook(own)
-		b.unservable.Store(err != nil)
-		b.clientMu.Lock()
-		b.pairErr = ""
-		if err != nil {
-			b.pairErr = err.Error()
-		}
-		b.clientMu.Unlock()
+		b.setPairErr(err)
 		if err != nil {
 			// Set, not merely left alone: a run that started unpaired was
 			// never paused, and the pairing it cannot serve is about to
@@ -414,11 +412,26 @@ func (b *Bridge) rememberLocked(own string) {
 			b.retryHookLater(own)
 		}
 	}
-	if b.unservable.Load() {
+	if b.unservable() {
 		return
 	}
 	b.ingestPaused.Store(false)
 }
+
+// setPairErr records the paired hook's outcome: err, or nil once it
+// accepted.
+func (b *Bridge) setPairErr(err error) {
+	if err == nil {
+		b.pairErr.Store(nil)
+		return
+	}
+	msg := err.Error()
+	b.pairErr.Store(&msg)
+}
+
+// unservable reports whether the paired hook has refused the current
+// account.
+func (b *Bridge) unservable() bool { return b.pairErr.Load() != nil }
 
 // hookRetryEvery is how often a failed paired hook is re-run while the
 // account stays unservable. A field-like var so tests need not wait.
@@ -434,7 +447,7 @@ func (b *Bridge) retryHookLater(own string) {
 	gen := b.logoutGen.Load()
 	go func() {
 		defer b.retryingHook.Store(false)
-		for b.unservable.Load() {
+		for b.unservable() {
 			select {
 			case <-b.openCtx.Done():
 				return
@@ -506,7 +519,7 @@ func (b *Bridge) Ready() bool {
 	// paired hook refused it, or its store could not be attached) is not
 	// ready either: the store is still the pending one, and reads against
 	// it would answer "no messages" for an account that has plenty.
-	return connState(b.state.Load()) == stConnected && !b.unservable.Load()
+	return connState(b.state.Load()) == stConnected && !b.unservable()
 }
 
 // OnLoggedOut registers fn to run when this bridge is logged out, whether
@@ -554,21 +567,23 @@ func (b *Bridge) loggedOut() <-chan error {
 	b.pairedJID = ""
 	hook := b.onLoggedOut
 	b.clientMu.Unlock()
-	b.logoutGen.Add(1)
-	b.pairMu.Unlock()
 
 	// Before anything is deleted: a history-sync batch still being
 	// written on another goroutine must find its remaining writes dropped,
 	// not landing in the store the wipe points at next.
 	b.ingestPaused.Store(true)
-	b.unservable.Store(false) // the next pairing's hook decides afresh
-	b.clientMu.Lock()
-	b.pairErr = ""
-	b.clientMu.Unlock()
 	b.lockMu.Lock() // one step against a lock being lifted concurrently
 	b.noteDisconnect("logged_out")
 	b.setState(stUnpaired)
 	b.lockMu.Unlock()
+	b.setPairErr(nil) // the next pairing's hook decides afresh, and reads stay locked by the state
+	// Only now, with reads locked, does the logout count move: a caller
+	// that reads the new count (LogoutCount, before its lock check) then
+	// fails that check, and one that read the old count is refused by
+	// DownloadMedia. Counting first would leave a gap in which a caller
+	// took the new count and still passed the lock.
+	b.logoutGen.Add(1)
+	b.pairMu.Unlock()
 
 	done := make(chan error, 1)
 	b.logouts.Add(1)
@@ -612,6 +627,13 @@ func (b *Bridge) finishLogout(own string, hook func(string)) error {
 	b.reinitAfterLogout()
 	return nil
 }
+
+// LogoutCount is how many logouts this bridge has seen. A caller that
+// will write account files takes it before its lock check and before it
+// resolves the account's directory, and passes it to DownloadMedia, which
+// writes nothing if a logout has happened since: the directory may be one
+// the wipe has already cleared.
+func (b *Bridge) LogoutCount() uint64 { return b.logoutGen.Load() }
 
 // waitLogouts blocks until every logout started so far has finished its
 // slow part. For tests, and for Close.
@@ -700,27 +722,47 @@ func (b *Bridge) recoverPairing() {
 	// the still-unauthenticated pairing socket (errPairingSocketOpen), and
 	// whatsmeow's own post-pairing reconnect is a single try that nothing
 	// else backs up. This is the only connect driver after a logout.
-	delay := reconnectRetryFirst
-	for {
-		err := b.Connect(b.openCtx)
-		if err == nil {
-			return
-		}
-		_, _ = fmt.Fprintf(b.diag, "whatsapp: reconnect after re-pairing failed: %v — retrying in %s\n", err, delay)
-		select {
-		case <-b.openCtx.Done():
-			return
-		case <-time.After(delay):
-		}
-		delay = min(2*delay, reconnectRetryCap)
-	}
+	_ = RetryConnect(b.openCtx, b.Connect, ConnectRetryFirst, ConnectRetryCap, func(err error, next time.Duration) {
+		_, _ = fmt.Fprintf(b.diag, "whatsapp: reconnect after re-pairing failed: %v — retrying in %s\n", err, next)
+	})
 }
 
-// Backoff for recoverPairing's connect attempts.
+// Backoff for the connects nothing else retries: serve's startup connect
+// and the reconnect after a re-pairing. The first retry comes after
+// ConnectRetryFirst, doubling per failure up to ConnectRetryCap, forever.
+// whatsmeow auto-reconnects only a connection that once existed, so a
+// first connect that fails (a service manager starts serve at login,
+// often before DNS answers) is retried by nothing else.
 const (
-	reconnectRetryFirst = 5 * time.Second
-	reconnectRetryCap   = time.Minute
+	ConnectRetryFirst = 5 * time.Second
+	ConnectRetryCap   = time.Minute
 )
+
+// RetryConnect calls connect until it succeeds or ctx is done, waiting a
+// doubling delay from first up to most between attempts, and calls report
+// with each failure and the wait before the next try. It returns nil on
+// success and ctx.Err() on cancellation, never a connect error, since
+// every one of those is retried. connect's errors are category-only
+// (waErr) and do not wrap ctx.Err(), so cancellation is checked on ctx.
+func RetryConnect(ctx context.Context, connect func(context.Context) error, first, most time.Duration, report func(err error, next time.Duration)) error {
+	delay := first
+	for {
+		err := connect(ctx)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		report(err, delay)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+		delay = min(2*delay, most)
+	}
+}
 
 // Close disconnects the client, if connected, and closes the underlying
 // session database.
@@ -1091,7 +1133,7 @@ func (b *Bridge) RequestOlderMessages(
 // before it is ever joined onto destDir. A caller that has already
 // sanitized filename (e.g. mcpserv's tool boundary) still passes through
 // this same check: DownloadMedia must never trust that a caller did.
-func (b *Bridge) DownloadMedia(ctx context.Context, ref []byte, destDir, filename string) (string, error) {
+func (b *Bridge) DownloadMedia(ctx context.Context, since uint64, ref []byte, destDir, filename string) (string, error) {
 	var msg waE2E.Message
 	if err := proto.Unmarshal(ref, &msg); err != nil {
 		return "", errors.New("invalid media reference")
@@ -1105,12 +1147,12 @@ func (b *Bridge) DownloadMedia(ctx context.Context, ref []byte, destDir, filenam
 	// The fetch is over HTTP and does not depend on the socket, so a
 	// logout can land while it runs, and its wipe can delete destDir
 	// meanwhile. The file is written only if no logout has happened since
-	// the download started, under logoutMu, which the wipe holds: a logout
+	// since, the LogoutCount the caller took before its own lock check and
+	// before it chose destDir, under logoutMu, which the wipe holds: a logout
 	// after the check waits for the write and then deletes the file with
 	// the rest, and one before it is seen here. Otherwise the logged-out
 	// account's media would be written back after the wipe reported
 	// success, in a directory nothing revisits.
-	gen := b.logoutGen.Load()
 	download := b.download
 	if download == nil {
 		download = b.downloadMessage
@@ -1122,7 +1164,7 @@ func (b *Bridge) DownloadMedia(ctx context.Context, ref []byte, destDir, filenam
 
 	b.logoutMu.Lock()
 	defer b.logoutMu.Unlock()
-	if b.logoutGen.Load() != gen {
+	if b.logoutGen.Load() != since {
 		return "", store.ErrLocked
 	}
 	if err := os.MkdirAll(destDir, 0o700); err != nil {

@@ -37,7 +37,7 @@ func TestDownloadMediaRejectsTraversalFilename(t *testing.T) {
 		t.Fatalf("marshal empty message: %v", err)
 	}
 
-	_, err = b.DownloadMedia(context.Background(), ref, destDir, "../../../../evil.txt")
+	_, err = b.DownloadMedia(context.Background(), b.LogoutCount(), ref, destDir, "../../../../evil.txt")
 	if err == nil {
 		t.Fatal("DownloadMedia() error = nil, want an error for a traversal filename")
 	}
@@ -104,7 +104,8 @@ func TestDownloadAcrossALogoutWritesNothing(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "media", "chat")
 
 	got := make(chan error, 1)
-	go func() { _, err := b.DownloadMedia(context.Background(), ref, dest, "m1.jpg"); got <- err }()
+	since := b.LogoutCount()
+	go func() { _, err := b.DownloadMedia(context.Background(), since, ref, dest, "m1.jpg"); got <- err }()
 	time.Sleep(20 * time.Millisecond) // the download is under way
 	b.handleEvent(&events.LoggedOut{})
 	b.waitLogouts()
@@ -115,5 +116,60 @@ func TestDownloadAcrossALogoutWritesNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(dest); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the media directory was written back: %v", err)
+	}
+}
+
+// A logout between the caller's lock check (where it took the count) and
+// the start of the download is caught too: nothing is written.
+func TestDownloadAfterALogoutSinceTheCountWritesNothing(t *testing.T) {
+	b, _ := newTestBridge(t)
+	b.download = func(context.Context, *waE2E.Message) ([]byte, error) { return []byte("x"), nil }
+	ref, err := proto.Marshal(&waE2E.Message{ImageMessage: &waE2E.ImageMessage{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.remember("15551234567@s.whatsapp.net")
+	since := b.LogoutCount()
+	b.handleEvent(&events.LoggedOut{})
+	b.waitLogouts()
+
+	dest := filepath.Join(t.TempDir(), "media", "chat")
+	if _, err := b.DownloadMedia(context.Background(), since, ref, dest, "m1.jpg"); !errors.Is(err, store.ErrLocked) {
+		t.Fatalf("DownloadMedia = %v, want ErrLocked", err)
+	}
+	if _, err := os.Stat(dest); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the media directory was written: %v", err)
+	}
+}
+
+// By the time a logout's count moves, reads are already locked, so a
+// caller that takes the new count cannot also pass the lock check.
+func TestLogoutLocksBeforeItCounts(t *testing.T) {
+	b, _ := newTestBridge(t)
+	b.remember("15551234567@s.whatsapp.net")
+	b.handleEvent(&events.Connected{})
+	before := b.LogoutCount()
+	stop := make(chan struct{})
+	bad := make(chan struct{}, 1)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if b.LogoutCount() != before && b.Ready() {
+				bad <- struct{}{}
+				return
+			}
+		}
+	}()
+	b.handleEvent(&events.LoggedOut{})
+	b.waitLogouts()
+	close(stop)
+	select {
+	case <-bad:
+		t.Fatal("the logout count moved while reads were still open")
+	default:
 	}
 }

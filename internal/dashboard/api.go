@@ -331,6 +331,9 @@ func (h *Handler) handleMedia(w http.ResponseWriter, r *http.Request) {
 		h.writeJSON(w, http.StatusBadRequest, map[string]string{"error": "chat and id are required"})
 		return
 	}
+	// Taken before the lock check and before the account's directory is
+	// resolved: a logout from here on stops the download writing into it.
+	since := h.deps.Bridge.LogoutCount()
 	ref, senderFilename, kind, err := h.deps.Store.MessageMediaRef(chat, id)
 	if errors.Is(err, store.ErrLocked) {
 		h.storeError(w, err, "")
@@ -357,7 +360,7 @@ func (h *Handler) handleMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	path := filepath.Join(dir, name)
 	if _, err := os.Stat(path); err != nil { // #nosec G703 -- dir and name are traversal-checked by medianame just above
-		if _, err := h.deps.Bridge.DownloadMedia(r.Context(), ref, dir, name); err != nil {
+		if _, err := h.deps.Bridge.DownloadMedia(r.Context(), since, ref, dir, name); err != nil {
 			if errors.Is(err, store.ErrLocked) { // logged out while downloading
 				h.storeError(w, err, "")
 				return

@@ -133,6 +133,16 @@ func (s *Store) readable() error {
 	return nil
 }
 
+// Files is every file the database at path consists of on disk: the file
+// itself and the write-ahead log and shared-memory sidecars WAL mode keeps
+// beside it. Anything that deletes or moves a database deletes or moves
+// all three.
+//
+// sqlite-specific: Postgres keeps no per-database files to name here.
+func Files(path string) []string {
+	return []string{path, path + "-wal", path + "-shm"}
+}
+
 // openDB opens the SQLite database at path with the pragmas the rest of
 // the application relies on, and applies any pending schema migrations.
 func openDB(path string) (*sql.DB, error) {

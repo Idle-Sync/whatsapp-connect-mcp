@@ -599,10 +599,8 @@ func TestConfirmLinkLiftsALateDisconnected(t *testing.T) {
 // TestConfirmLinkKeepsTheLockWithoutAnAnswer: no answer, no unlock, and
 // it keeps asking.
 func TestConfirmLinkKeepsTheLockWithoutAnAnswer(t *testing.T) {
-	prev := confirmRetryFirst
-	confirmRetryFirst = time.Millisecond
-	t.Cleanup(func() { confirmRetryFirst = prev })
 	b, _ := newTestBridge(t)
+	b.confirmFirst = time.Millisecond
 	var asked atomic.Int32
 	b.probe = func(context.Context, *whatsmeow.Client) error { asked.Add(1); return errors.New("timeout") }
 	b.handleEvent(&events.Connected{})
