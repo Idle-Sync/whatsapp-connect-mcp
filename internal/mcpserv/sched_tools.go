@@ -121,10 +121,7 @@ func (d *schedDeps) scheduleSend(ctx context.Context, _ *mcp.CallToolRequest, in
 	}
 
 	delivery := gate.Delivery{Kind: kind, To: in.To, Text: in.Text, Path: in.Path, FireAt: fireAt}
-	if err := refuseWhileLocked(d.st); err != nil {
-		return nil, nil, err
-	}
-	res, err := d.g.Submit(ctx, delivery, in.DraftToken, resolveContactName(d.st))
+	res, err := submitLocked(ctx, d.g, d.st, delivery, in.DraftToken)
 	if err != nil {
 		return nil, nil, err
 	}
