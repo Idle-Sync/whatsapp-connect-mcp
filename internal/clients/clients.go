@@ -11,8 +11,10 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 // entryKey is the mcpServers key this program injects and removes.
@@ -27,15 +29,26 @@ type Client struct {
 }
 
 // mcpEntry is the value written under mcpServers["whatsapp"]: a stdio
-// entry carries Command/Args, an http entry carries Type/URL/Headers.
-// Every field is omitempty so neither shape leaks the other's keys.
+// entry carries Command/Args, an http entry Type/URL/Headers, and an
+// mcp-remote bridge Command/Args/Env. Every field is omitempty so no shape
+// leaks another's keys.
 type mcpEntry struct {
 	Command string            `json:"command,omitempty"`
 	Args    []string          `json:"args,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
 	Type    string            `json:"type,omitempty"`
 	URL     string            `json:"url,omitempty"`
 	Headers map[string]string `json:"headers,omitempty"`
 }
+
+// Claude Desktop skips an entry with a url and no command, so it reaches
+// an http server only through an mcp-remote bridge.
+const claudeDesktopConfigName = "claude_desktop_config.json"
+
+// mcp-remote expands ${...} in --header, so the token stays out of argv.
+const bridgeTokenVar = "WHATSAPP_MCP_AUTH" // #nosec G101 -- an env var name, not a credential
+
+var lookPath = exec.LookPath
 
 // clientDef is a known client's path resolution logic.
 type clientDef struct {
@@ -83,11 +96,11 @@ func knownClients() []clientDef {
 func claudeDesktopConfigPath(home string) string {
 	switch runtime.GOOS {
 	case "windows":
-		return filepath.Join(home, "AppData", "Roaming", "Claude", "claude_desktop_config.json")
+		return filepath.Join(home, "AppData", "Roaming", "Claude", claudeDesktopConfigName)
 	case "darwin":
-		return filepath.Join(home, "Library", "Application Support", "Claude", "claude_desktop_config.json")
+		return filepath.Join(home, "Library", "Application Support", "Claude", claudeDesktopConfigName)
 	default:
-		return filepath.Join(home, ".config", "Claude", "claude_desktop_config.json")
+		return filepath.Join(home, ".config", "Claude", claudeDesktopConfigName)
 	}
 }
 
@@ -167,8 +180,26 @@ func Inject(configPath, binaryPath string) error {
 // replaces any existing entry (a stale stdio command must not survive a
 // transport switch), preserves every other key in the file, and creates
 // the file if missing. Unlike the stdio entry, nothing in it spawns a
-// process: the user runs `serve --http` themselves.
+// process: the user runs `serve --http` themselves. Claude Desktop gets
+// an npx mcp-remote bridge instead (see claudeDesktopConfigName).
 func InjectHTTP(configPath, url, token string) error {
+	entry := mcpEntry{
+		Type:    "http",
+		URL:     url,
+		Headers: map[string]string{"Authorization": "Bearer " + token},
+	}
+	if filepath.Base(configPath) == claudeDesktopConfigName {
+		npx, err := lookPath("npx")
+		if err != nil {
+			return errNoNpx
+		}
+		entry = mcpEntry{
+			Command: npx,
+			Args:    []string{"-y", "mcp-remote", url, "--transport", "http-only", "--header", "Authorization:${" + bridgeTokenVar + "}"},
+			Env:     map[string]string{bridgeTokenVar: "Bearer " + token},
+		}
+	}
+
 	root, err := loadRawObject(configPath)
 	if err != nil {
 		return err
@@ -178,11 +209,7 @@ func InjectHTTP(configPath, url, token string) error {
 		return err
 	}
 
-	entryData, err := json.Marshal(mcpEntry{
-		Type:    "http",
-		URL:     url,
-		Headers: map[string]string{"Authorization": "Bearer " + token},
-	})
+	entryData, err := json.Marshal(entry)
 	if err != nil {
 		return errUnwritable
 	}
@@ -239,9 +266,11 @@ func InjectedCommand(configPath string) (string, bool) {
 }
 
 // InjectedEntry reports our entry's command (stdio) and url (http) — at
-// most one is non-empty — and whether an entry exists at all. It returns
-// ok == false if the file is missing, fails to parse, or has no
-// "whatsapp" entry under mcpServers.
+// most one is non-empty — and whether an entry exists at all. An
+// mcp-remote bridge reports the url it forwards to. An entry Claude
+// Desktop skips (a url and no command in its config) reports neither, so
+// callers count it broken. It returns ok == false if the file is missing,
+// fails to parse, or has no "whatsapp" entry under mcpServers.
 func InjectedEntry(configPath string) (command, url string, ok bool) {
 	root, err := loadRawObject(configPath)
 	if err != nil {
@@ -259,7 +288,28 @@ func InjectedEntry(configPath string) (command, url string, ok bool) {
 	if err := json.Unmarshal(raw, &entry); err != nil {
 		return "", "", false
 	}
+	if url := bridgeURL(entry.Args); url != "" {
+		return "", url, true
+	}
+	if entry.Command == "" && filepath.Base(configPath) == claudeDesktopConfigName {
+		return "", "", true
+	}
 	return entry.Command, entry.URL, true
+}
+
+func bridgeURL(args []string) string {
+	for i, a := range args {
+		if a != "mcp-remote" && !strings.HasPrefix(a, "mcp-remote@") {
+			continue
+		}
+		for _, rest := range args[i+1:] {
+			if strings.HasPrefix(rest, "http://") || strings.HasPrefix(rest, "https://") {
+				return rest
+			}
+		}
+		return ""
+	}
+	return ""
 }
 
 var (
@@ -267,6 +317,7 @@ var (
 	errInvalidJSON  = errors.New("client config file is not valid JSON")
 	errInvalidShape = errors.New("client config's mcpServers value is not a JSON object")
 	errUnwritable   = errors.New("client config file could not be written")
+	errNoNpx        = errors.New("claude desktop reaches an http server through npx mcp-remote, and npx is not on this process's PATH: run `whatsapp-connect-mcp setup` from a terminal where npx works, or pick the stdio transport")
 )
 
 // loadRawObject reads configPath and unmarshals its top level into a raw
