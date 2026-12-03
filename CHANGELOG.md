@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
+### Breaking / Behaviour changes
 
 - **No confirmed WhatsApp connection, no data.** Stored messages, chats,
   contacts, call history, media and backups are now locked — every MCP
