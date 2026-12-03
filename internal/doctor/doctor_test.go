@@ -534,6 +534,43 @@ func TestCheckClientsAcceptsHTTPEntry(t *testing.T) {
 	}
 }
 
+// A hand-written bridge, token inline, is the http transport too.
+func TestCheckClientsAcceptsMCPRemoteBridge(t *testing.T) {
+	home := t.TempDir()
+	desktop := findClient(t, clients.Detect(home), "Claude Desktop")
+	if err := os.MkdirAll(filepath.Dir(desktop.ConfigPath), 0o700); err != nil {
+		t.Fatalf("seed client dir: %v", err)
+	}
+	seed := `{"mcpServers":{"whatsapp":{"command":"/opt/homebrew/bin/npx","args":["-y","mcp-remote@latest","http://127.0.0.1:2178","--transport","http-only","--header","Authorization: Bearer tok"]}}}`
+	if err := os.WriteFile(desktop.ConfigPath, []byte(seed), 0o600); err != nil {
+		t.Fatalf("seed config: %v", err)
+	}
+
+	got := checkClients(context.Background(), Env{Home: home, BinaryPath: filepath.Join(home, "bin")})
+	if got.Status != StatusOK {
+		t.Fatalf("Status = %q, want %q for an mcp-remote bridge (finding: %+v)", got.Status, StatusOK, got)
+	}
+}
+
+// Claude Desktop skips the url-only entry setup wrote before it learned
+// the bridge, so doctor must send the user back to setup.
+func TestCheckClientsFailsURLOnlyClaudeDesktopEntry(t *testing.T) {
+	home := t.TempDir()
+	desktop := findClient(t, clients.Detect(home), "Claude Desktop")
+	if err := os.MkdirAll(filepath.Dir(desktop.ConfigPath), 0o700); err != nil {
+		t.Fatalf("seed client dir: %v", err)
+	}
+	seed := `{"mcpServers":{"whatsapp":{"type":"http","url":"http://127.0.0.1:2178","headers":{"Authorization":"Bearer tok"}}}}`
+	if err := os.WriteFile(desktop.ConfigPath, []byte(seed), 0o600); err != nil {
+		t.Fatalf("seed config: %v", err)
+	}
+
+	got := checkClients(context.Background(), Env{Home: home, BinaryPath: filepath.Join(home, "bin")})
+	if got.Status != StatusFail || !strings.Contains(got.Detail, "Claude Desktop") {
+		t.Fatalf("finding = %+v, want fail naming Claude Desktop", got)
+	}
+}
+
 // --- feedback check ---
 
 func TestCheckFeedback(t *testing.T) {

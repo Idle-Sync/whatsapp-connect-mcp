@@ -2,6 +2,8 @@ package clients
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -602,6 +604,52 @@ func TestInjectedEntryDistinguishesTransports(t *testing.T) {
 
 	if _, _, ok := InjectedEntry(filepath.Join(dir, "missing.json")); ok {
 		t.Fatal("InjectedEntry(missing) ok = true, want false")
+	}
+}
+
+// The token travels in env, not args, where the process list shows it.
+func TestInjectHTTPBridgesClaudeDesktop(t *testing.T) {
+	restore := lookPath
+	lookPath = func(file string) (string, error) { return "/usr/local/bin/" + file, nil }
+	t.Cleanup(func() { lookPath = restore })
+
+	path := filepath.Join(t.TempDir(), "Claude", "claude_desktop_config.json")
+	if err := InjectHTTP(path, "http://127.0.0.1:2178", "tok123"); err != nil {
+		t.Fatalf("InjectHTTP: %v", err)
+	}
+
+	entry := readJSON(t, path)["mcpServers"].(map[string]any)["whatsapp"].(map[string]any)
+	if entry["command"] != "/usr/local/bin/npx" {
+		t.Fatalf("entry = %v, want npx as the command", entry)
+	}
+	if _, hasURL := entry["url"]; hasURL {
+		t.Fatalf("entry = %v, Claude Desktop skips an entry with a url", entry)
+	}
+	wantArgs := "[-y mcp-remote http://127.0.0.1:2178 --transport http-only --header Authorization:${WHATSAPP_MCP_AUTH}]"
+	if got := fmt.Sprint(entry["args"]); got != wantArgs {
+		t.Fatalf("args = %s, want %s", got, wantArgs)
+	}
+	if got := fmt.Sprint(entry["env"]); got != "map[WHATSAPP_MCP_AUTH:Bearer tok123]" {
+		t.Fatalf("env = %s, want the bearer token", got)
+	}
+
+	cmd, url, ok := InjectedEntry(path)
+	if !ok || cmd != "" || url != "http://127.0.0.1:2178" {
+		t.Fatalf("InjectedEntry(bridge) = (%q, %q, %v), want the url and no command", cmd, url, ok)
+	}
+}
+
+func TestInjectHTTPClaudeDesktopWithoutNpx(t *testing.T) {
+	restore := lookPath
+	lookPath = func(string) (string, error) { return "", errors.New("not found") }
+	t.Cleanup(func() { lookPath = restore })
+
+	path := filepath.Join(t.TempDir(), "claude_desktop_config.json")
+	if err := InjectHTTP(path, "http://127.0.0.1:2178", "tok"); !errors.Is(err, errNoNpx) {
+		t.Fatalf("InjectHTTP() error = %v, want errNoNpx", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("config written without npx (stat err %v)", err)
 	}
 }
 
