@@ -129,6 +129,9 @@ func (d *feedbackDeps) knownNames(texts ...string) (chats, people []string, err 
 	}
 	matched := map[string]bool{}
 	for _, n := range names {
+		if n.JID == whatsappAccountJID {
+			continue
+		}
 		if sharesWord(n.Name, words) {
 			matched[n.JID] = true
 		}
@@ -144,6 +147,11 @@ func (d *feedbackDeps) knownNames(texts ...string) (chats, people []string, err 
 	}
 	return chats, people, nil
 }
+
+// whatsappAccountJID is WhatsApp's own service account. Its chat is named
+// "WhatsApp", which names no person, and redacting it would blank this
+// program's own name out of every report.
+const whatsappAccountJID = "0@s.whatsapp.net"
 
 // sharesWord reports whether any word of name, as NameCandidates splits
 // words, is in words.
