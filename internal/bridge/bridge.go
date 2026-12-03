@@ -707,27 +707,47 @@ func (b *Bridge) recoverPairing() {
 	// the still-unauthenticated pairing socket (errPairingSocketOpen), and
 	// whatsmeow's own post-pairing reconnect is a single try that nothing
 	// else backs up. This is the only connect driver after a logout.
-	delay := reconnectRetryFirst
-	for {
-		err := b.Connect(b.openCtx)
-		if err == nil {
-			return
-		}
-		_, _ = fmt.Fprintf(b.diag, "whatsapp: reconnect after re-pairing failed: %v — retrying in %s\n", err, delay)
-		select {
-		case <-b.openCtx.Done():
-			return
-		case <-time.After(delay):
-		}
-		delay = min(2*delay, reconnectRetryCap)
-	}
+	_ = RetryConnect(b.openCtx, b.Connect, ConnectRetryFirst, ConnectRetryCap, func(err error, next time.Duration) {
+		_, _ = fmt.Fprintf(b.diag, "whatsapp: reconnect after re-pairing failed: %v — retrying in %s\n", err, next)
+	})
 }
 
-// Backoff for recoverPairing's connect attempts.
+// Backoff for the connects nothing else retries: serve's startup connect
+// and the reconnect after a re-pairing. The first retry comes after
+// ConnectRetryFirst, doubling per failure up to ConnectRetryCap, forever.
+// whatsmeow auto-reconnects only a connection that once existed, so a
+// first connect that fails (a service manager starts serve at login,
+// often before DNS answers) is retried by nothing else.
 const (
-	reconnectRetryFirst = 5 * time.Second
-	reconnectRetryCap   = time.Minute
+	ConnectRetryFirst = 5 * time.Second
+	ConnectRetryCap   = time.Minute
 )
+
+// RetryConnect calls connect until it succeeds or ctx is done, waiting a
+// doubling delay from first up to most between attempts, and calls report
+// with each failure and the wait before the next try. It returns nil on
+// success and ctx.Err() on cancellation, never a connect error, since
+// every one of those is retried. connect's errors are category-only
+// (waErr) and do not wrap ctx.Err(), so cancellation is checked on ctx.
+func RetryConnect(ctx context.Context, connect func(context.Context) error, first, most time.Duration, report func(err error, next time.Duration)) error {
+	delay := first
+	for {
+		err := connect(ctx)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		report(err, delay)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay):
+		}
+		delay = min(2*delay, most)
+	}
+}
 
 // Close disconnects the client, if connected, and closes the underlying
 // session database.

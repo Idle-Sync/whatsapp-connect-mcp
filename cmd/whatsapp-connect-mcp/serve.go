@@ -286,7 +286,7 @@ func runServe(args []string) int {
 		go func() {
 			_ = retryConnect(ctx, func(ctx context.Context) error {
 				return connectWhenPaired(ctx, br, os.Stderr)
-			}, os.Stderr, connectRetryFirst, connectRetryCap)
+			}, os.Stderr, bridge.ConnectRetryFirst, bridge.ConnectRetryCap)
 		}()
 
 		dashH := dashboard.New(dashboard.Deps{
@@ -319,7 +319,7 @@ func runServe(args []string) int {
 	go func() {
 		_ = retryConnect(ctx, func(ctx context.Context) error {
 			return connectWhenPaired(ctx, br, os.Stderr)
-		}, os.Stderr, connectRetryFirst, connectRetryCap)
+		}, os.Stderr, bridge.ConnectRetryFirst, bridge.ConnectRetryCap)
 	}()
 	return runStdio(ctx, server, os.Stderr)
 }
@@ -411,41 +411,11 @@ func tidyStore(st *store.Store, br *bridge.Bridge, errOut io.Writer) {
 	}
 }
 
-// Backoff for the http transport's startup connect: first retry after
-// connectRetryFirst, doubling per failure up to connectRetryCap, forever. A
-// service manager starts serve at login, often before DNS answers, and
-// whatsmeow only auto-reconnects a connection that once existed — so an
-// initial connect that fails is never retried by anything else, and before
-// this loop the only remedy was a manual restart.
-const (
-	connectRetryFirst = 5 * time.Second
-	connectRetryCap   = time.Minute
-)
-
-// retryConnect calls connect until it succeeds or ctx is done, sleeping a
-// doubling delay between attempts and reporting each failure on errOut
-// along with the delay before the next try. Returns nil on success and
-// ctx.Err() on cancellation — never a connect error, since every one of
-// those is retried. connect's own errors are category-only (bridge.waErr)
-// and don't wrap ctx.Err(), so cancellation is detected on ctx directly.
+// retryConnect is bridge.RetryConnect reporting each failure on errOut.
 func retryConnect(ctx context.Context, connect func(context.Context) error, errOut io.Writer, minDelay, maxDelay time.Duration) error {
-	delay := minDelay
-	for {
-		err := connect(ctx)
-		if err == nil {
-			return nil
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		_, _ = fmt.Fprintf(errOut, "serve: %v — retrying in %s (the server stays up and keeps answering MCP meanwhile; stored messages stay locked until the connection lands)\n", err, delay)
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(delay):
-		}
-		delay = min(2*delay, maxDelay)
-	}
+	return bridge.RetryConnect(ctx, connect, minDelay, maxDelay, func(err error, next time.Duration) {
+		_, _ = fmt.Fprintf(errOut, "serve: %v — retrying in %s (the server stays up and keeps answering MCP meanwhile; stored messages stay locked until the connection lands)\n", err, next)
+	})
 }
 
 // runStdio runs server over stdio until ctx is cancelled, the client
