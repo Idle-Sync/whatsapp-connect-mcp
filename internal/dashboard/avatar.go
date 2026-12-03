@@ -1,6 +1,8 @@
 package dashboard
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"sync"
@@ -9,6 +11,7 @@ import (
 	"golang.org/x/time/rate"
 
 	"github.com/idle-sync/whatsapp-connect-mcp/internal/bridge"
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/store"
 )
 
 // Avatar cache TTLs. Definitive results — a picture, or the confirmed
@@ -38,6 +41,9 @@ type avatarCache struct {
 	entries map[string]avatarEntry
 	limiter *rate.Limiter
 	now     func() time.Time
+	// gen counts clears, so a lookup that was in flight across one (a
+	// logout) cannot put the logged-out account's photo back.
+	gen uint64
 }
 
 func newAvatarCache() *avatarCache {
@@ -55,7 +61,15 @@ func newAvatarCache() *avatarCache {
 func (c *avatarCache) clear() {
 	c.mu.Lock()
 	c.entries = make(map[string]avatarEntry)
+	c.gen++
 	c.mu.Unlock()
+}
+
+// generation is the current clear count, for putIf.
+func (c *avatarCache) generation() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.gen
 }
 
 // get returns the cached entry for jid if it is still fresh.
@@ -77,11 +91,17 @@ func (c *avatarCache) get(jid string) (avatarEntry, bool) {
 	return e, true
 }
 
-func (c *avatarCache) put(jid string, e avatarEntry) {
+// putIf caches e for jid unless the cache has been cleared since gen,
+// reporting whether it did.
+func (c *avatarCache) putIf(gen uint64, jid string, e avatarEntry) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.gen != gen {
+		return false
+	}
 	e.at = c.now()
 	c.entries[jid] = e
+	return true
 }
 
 // handleAvatar serves one JID's profile picture through the cache. A miss
@@ -109,6 +129,7 @@ func (h *Handler) handleAvatar(w http.ResponseWriter, r *http.Request) {
 			h.writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "avatar lookups are rate-capped; retry later"})
 			return
 		}
+		gen := h.avatars.generation()
 		data, err := h.deps.Bridge.ProfilePicture(r.Context(), jid)
 		switch {
 		case errors.Is(err, bridge.ErrNoProfilePicture):
@@ -120,7 +141,12 @@ func (h *Handler) handleAvatar(w http.ResponseWriter, r *http.Request) {
 		default:
 			e = avatarEntry{data: data}
 		}
-		h.avatars.put(jid, e)
+		if !h.avatars.putIf(gen, jid, e) {
+			// Logged out while the lookup ran: the photo belongs to the
+			// account just wiped, and is neither kept nor shown.
+			h.storeError(w, store.ErrLocked, "")
+			return
+		}
 	}
 
 	switch {
@@ -131,10 +157,19 @@ func (h *Handler) handleAvatar(w http.ResponseWriter, r *http.Request) {
 	default:
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Content-Type", http.DetectContentType(e.data))
-		// Cached client-side deliberately (unlike the UI's no-store):
-		// avatars change rarely, and a chat-list refresh should not
-		// re-request fifty of them.
-		w.Header().Set("Cache-Control", "private, max-age=3600")
+		// Revalidated on every view, not kept for an hour: a browser that
+		// shows a cached photo without asking would keep showing the old
+		// account's contacts after a logout. The ETag keeps a chat-list
+		// refresh cheap: an unchanged photo costs a 304, after the lock
+		// check above.
+		sum := sha256.Sum256(e.data)
+		etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+		w.Header().Set("Cache-Control", "private, no-cache")
+		w.Header().Set("ETag", etag)
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 		_, _ = w.Write(e.data) // #nosec G705 -- bytes sniff-verified as a raster image above; Content-Type is explicit and nosniff is set
 	}
 }

@@ -1,8 +1,10 @@
 package dashboard
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -25,8 +27,22 @@ func TestAvatarServesSniffedRasterAndCaches(t *testing.T) {
 	if w.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatal("nosniff header missing")
 	}
-	if cc := w.Header().Get("Cache-Control"); cc != "private, max-age=3600" {
-		t.Fatalf("Cache-Control = %q, want private, max-age=3600", cc)
+	// Revalidated each view, so a browser never shows a logged-out
+	// account's contacts from its own cache.
+	if cc := w.Header().Get("Cache-Control"); cc != "private, no-cache" {
+		t.Fatalf("Cache-Control = %q, want private, no-cache", cc)
+	}
+	etag := w.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("no ETag")
+	}
+	r := httptest.NewRequest(http.MethodGet, "/api/avatar?jid=x%40s.whatsapp.net", nil)
+	r.AddCookie(cookie)
+	r.Header.Set("If-None-Match", etag)
+	rw := httptest.NewRecorder()
+	h.ServeHTTP(rw, r)
+	if rw.Code != http.StatusNotModified {
+		t.Fatalf("revalidation with the same ETag = %d, want 304", rw.Code)
 	}
 	if fb.avatarCalls != 1 {
 		t.Fatalf("bridge lookups = %d, want 1", fb.avatarCalls)
@@ -115,5 +131,33 @@ func TestAvatarRequiresJID(t *testing.T) {
 	h, cookie := newTestHandler(t, nil, nil)
 	if w := authedGet(t, h, cookie, "/api/avatar"); w.Code != http.StatusBadRequest {
 		t.Fatalf("avatar without jid = %d, want 400", w.Code)
+	}
+}
+
+// clearingBridge logs the account out (forgets the avatar cache) while a
+// profile-picture lookup is under way.
+type clearingBridge struct {
+	*fakeBridge
+	during func()
+}
+
+func (c *clearingBridge) ProfilePicture(ctx context.Context, jid string) ([]byte, error) {
+	c.during()
+	return c.fakeBridge.ProfilePicture(ctx, jid)
+}
+
+// A lookup in flight across a logout neither caches nor serves the photo,
+// which belongs to the account just logged out.
+func TestAvatarLookupAcrossALogoutIsDropped(t *testing.T) {
+	cb := &clearingBridge{fakeBridge: &fakeBridge{avatarData: pngBytes}}
+	h, cookie := newTestHandlerWith(t, func(d *Deps) { d.Bridge = cb })
+	cb.during = h.ForgetAccount
+
+	w := authedGet(t, h, cookie, "/api/avatar?jid=x%40s.whatsapp.net")
+	if w.Code == http.StatusOK {
+		t.Fatal("served a photo fetched across a logout")
+	}
+	if _, ok := h.avatars.get("x@s.whatsapp.net"); ok {
+		t.Fatal("cached a photo fetched across a logout")
 	}
 }
