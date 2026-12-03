@@ -1,6 +1,8 @@
 package store
 
 import (
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -115,5 +117,27 @@ func TestDefaultBackupPath(t *testing.T) {
 	want := filepath.Join(`/data`, "backups", "messages-20260824-130507.db")
 	if got != want {
 		t.Fatalf("DefaultBackupPath = %q, want %q", got, want)
+	}
+}
+
+// A destination that appears while the copy is being made (another backup
+// started in the same second) is never replaced.
+func TestPlaceNoReplaceKeepsAnExistingFile(t *testing.T) {
+	dir := t.TempDir()
+	tmp, dest := filepath.Join(dir, "tmp"), filepath.Join(dir, "dest.db")
+	if err := os.WriteFile(tmp, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dest, []byte("first backup"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := placeNoReplace(tmp, dest); !errors.Is(err, errBackupExists) {
+		t.Fatalf("placeNoReplace onto an existing file = %v, want errBackupExists", err)
+	}
+	if got, _ := os.ReadFile(dest); string(got) != "first backup" { // #nosec G304 -- test temp dir
+		t.Fatalf("the existing backup was replaced: %q", got)
+	}
+	if err := placeNoReplace(tmp, filepath.Join(dir, "fresh.db")); err != nil {
+		t.Fatalf("placeNoReplace onto a free name: %v", err)
 	}
 }

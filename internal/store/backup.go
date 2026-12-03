@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -22,7 +23,7 @@ func (s *Store) BackupTo(path string) error {
 		return err
 	}
 	if _, err := os.Stat(path); err == nil {
-		return errors.New("backup destination already exists")
+		return errBackupExists
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return errors.New("backup destination could not be checked")
 	}
@@ -55,9 +56,49 @@ func (s *Store) BackupTo(path string) error {
 		}
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	err = placeNoReplace(tmp, path)
+	_ = os.Remove(tmp)
+	return err
+}
+
+// errBackupExists is BackupTo's answer for a destination that exists.
+var errBackupExists = errors.New("backup destination already exists")
+
+// placeNoReplace puts the finished copy at tmp in place at path, failing
+// if path exists by then: the Stat at the top of BackupTo runs before the
+// slow copy, and two backups started in the same second share a default
+// name. A rename would replace the other file, so it is a hard link, which
+// refuses an existing name, and where the volume has no hard links (FAT,
+// some network shares) an exclusive create and a copy. The caller removes
+// tmp.
+func placeNoReplace(tmp, path string) error {
+	err := os.Link(tmp, path)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, os.ErrExist) {
+		return errBackupExists
+	}
+	src, err := os.Open(tmp) // #nosec G304 -- tmp is the temporary file this backup created
+	if err != nil {
 		return errors.New("back up database: could not move the finished copy into place")
+	}
+	defer func() { _ = src.Close() }()
+	dst, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- the backup destination the caller chose
+	if errors.Is(err, os.ErrExist) {
+		return errBackupExists
+	}
+	if err != nil {
+		return errors.New("back up database: could not move the finished copy into place")
+	}
+	if _, err := io.Copy(dst, src); err != nil {
+		_ = dst.Close()
+		_ = os.Remove(path)
+		return errors.New("back up database: write failed — check free disk space")
+	}
+	if err := dst.Close(); err != nil {
+		_ = os.Remove(path)
+		return errors.New("back up database: write failed — check free disk space")
 	}
 	return nil
 }
