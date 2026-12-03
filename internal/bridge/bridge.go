@@ -129,11 +129,15 @@ type Bridge struct {
 	// ingestPaused is pausedIngest's condition: set the instant loggedOut
 	// records a logout — before the wipe — and cleared when a pairing is
 	// next remembered. Never set by a mere disconnect, so a reconnect's
-	// catch-up is kept. unservable records that the paired hook refused
-	// the current account, so the reconnects that follow — which remember
-	// the same account again — do not lift the pause either.
+	// catch-up is kept. While pairErr is set the paired hook has refused
+	// the current account, so the reconnects that follow, which remember
+	// the same account again, do not lift the pause either.
 	ingestPaused atomic.Bool
-	unservable   atomic.Bool
+	// pairErr is the paired hook's last refusal, nil once it accepts: the
+	// one record of "this run cannot serve the paired account", read by
+	// Ready on every check and reported through Status so the dashboard
+	// can say why.
+	pairErr atomic.Pointer[string]
 
 	// keepAliveLocked records that the lock in force was raised by missed
 	// keepalives — the one lock a restored keepalive may lift. Cleared by
@@ -161,10 +165,6 @@ type Bridge struct {
 	// the remembered account changes to a new one. See OnPaired.
 	onLoggedOut func(ownJID string)
 	onPaired    func(ownJID string) error
-	// pairErr is the paired hook's last refusal, "" once it accepts;
-	// reported through Status so the dashboard can show a pairing this
-	// run could not take up. Guarded by clientMu.
-	pairErr string
 	// pairMu serializes remember end to end, hook included: whatsmeow
 	// dispatches PairSuccess and Connected from separate goroutines, and
 	// a second remember for the same account must not lift the ingest
@@ -396,15 +396,9 @@ func (b *Bridge) rememberLocked(own string) {
 	// offers no other occasion): its failure may have been passing (a
 	// file still held open, a disk momentarily full), and a bridge that
 	// never asked again would drop messages for as long as it ran.
-	if hook != nil && (changed || b.unservable.Load()) {
+	if hook != nil && (changed || b.unservable()) {
 		err := hook(own)
-		b.unservable.Store(err != nil)
-		b.clientMu.Lock()
-		b.pairErr = ""
-		if err != nil {
-			b.pairErr = err.Error()
-		}
-		b.clientMu.Unlock()
+		b.setPairErr(err)
 		if err != nil {
 			// Set, not merely left alone: a run that started unpaired was
 			// never paused, and the pairing it cannot serve is about to
@@ -414,11 +408,26 @@ func (b *Bridge) rememberLocked(own string) {
 			b.retryHookLater(own)
 		}
 	}
-	if b.unservable.Load() {
+	if b.unservable() {
 		return
 	}
 	b.ingestPaused.Store(false)
 }
+
+// setPairErr records the paired hook's outcome: err, or nil once it
+// accepted.
+func (b *Bridge) setPairErr(err error) {
+	if err == nil {
+		b.pairErr.Store(nil)
+		return
+	}
+	msg := err.Error()
+	b.pairErr.Store(&msg)
+}
+
+// unservable reports whether the paired hook has refused the current
+// account.
+func (b *Bridge) unservable() bool { return b.pairErr.Load() != nil }
 
 // hookRetryEvery is how often a failed paired hook is re-run while the
 // account stays unservable. A field-like var so tests need not wait.
@@ -434,7 +443,7 @@ func (b *Bridge) retryHookLater(own string) {
 	gen := b.logoutGen.Load()
 	go func() {
 		defer b.retryingHook.Store(false)
-		for b.unservable.Load() {
+		for b.unservable() {
 			select {
 			case <-b.openCtx.Done():
 				return
@@ -506,7 +515,7 @@ func (b *Bridge) Ready() bool {
 	// paired hook refused it, or its store could not be attached) is not
 	// ready either: the store is still the pending one, and reads against
 	// it would answer "no messages" for an account that has plenty.
-	return connState(b.state.Load()) == stConnected && !b.unservable.Load()
+	return connState(b.state.Load()) == stConnected && !b.unservable()
 }
 
 // OnLoggedOut registers fn to run when this bridge is logged out, whether
@@ -561,11 +570,8 @@ func (b *Bridge) loggedOut() <-chan error {
 	// written on another goroutine must find its remaining writes dropped,
 	// not landing in the store the wipe points at next.
 	b.ingestPaused.Store(true)
-	b.unservable.Store(false) // the next pairing's hook decides afresh
-	b.clientMu.Lock()
-	b.pairErr = ""
-	b.clientMu.Unlock()
-	b.lockMu.Lock() // one step against a lock being lifted concurrently
+	b.setPairErr(nil) // the next pairing's hook decides afresh
+	b.lockMu.Lock()   // one step against a lock being lifted concurrently
 	b.noteDisconnect("logged_out")
 	b.setState(stUnpaired)
 	b.lockMu.Unlock()

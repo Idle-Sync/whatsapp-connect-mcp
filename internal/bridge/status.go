@@ -59,9 +59,10 @@ func (b *Bridge) Status() Status {
 	b.disconnectMu.Lock()
 	last := b.lastDisconnect
 	b.disconnectMu.Unlock()
-	b.clientMu.RLock()
-	pairErr := b.pairErr
-	b.clientMu.RUnlock()
+	pairErr := ""
+	if e := b.pairErr.Load(); e != nil {
+		pairErr = *e
+	}
 	return Status{
 		State:          connState(b.state.Load()).String(),
 		Since:          time.Unix(b.stateSince.Load(), 0),
