@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -665,5 +666,26 @@ func TestPairRefusedWhileALogoutFinishes(t *testing.T) {
 	b.waitLogouts()
 	if !errors.Is(err, errLogoutFinishing) {
 		t.Fatalf("PairQR during the wipe = %v, want errLogoutFinishing", err)
+	}
+}
+
+// TestKeepAliveRestoredCannotUndoADisconnected: whatsmeow dispatches
+// KeepAliveRestored and Disconnected concurrently. Whatever order they
+// run in, a Disconnected that has been handled leaves reads locked (its
+// confirmation is made to fail here).
+func TestKeepAliveRestoredCannotUndoADisconnected(t *testing.T) {
+	b, _ := newTestBridge(t)
+	b.probe = func(context.Context, *whatsmeow.Client) error { return errors.New("no socket") }
+	for i := 0; i < 10000; i++ {
+		b.setState(stConnected)
+		b.lockLink("keepalive_timeout", true)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() { defer wg.Done(); b.handleEvent(&events.KeepAliveRestored{}) }()
+		go func() { defer wg.Done(); b.handleEvent(&events.Disconnected{}) }()
+		wg.Wait()
+		if b.Ready() {
+			t.Fatalf("iteration %d: reads open after a Disconnected", i)
+		}
 	}
 }

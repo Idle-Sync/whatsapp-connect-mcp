@@ -59,6 +59,22 @@ func (b *Bridge) lockLink(category string, keepAlive bool) uint64 {
 	return seq
 }
 
+// liftLock moves the state from connecting to connected if still holds,
+// as one step against lockLink: both run under lockMu, and the state
+// changes only by compare-and-swap, so a lock raised (or a logout's
+// unpaired state set) by anything else in the meantime is never undone.
+func (b *Bridge) liftLock(still func() bool) {
+	b.lockMu.Lock()
+	defer b.lockMu.Unlock()
+	if !still() {
+		return
+	}
+	if b.state.CompareAndSwap(int32(stConnecting), int32(stConnected)) {
+		b.stateSince.Store(time.Now().Unix())
+		b.keepAliveLocked.Store(false)
+	}
+}
+
 // confirmLink lifts lock seq once WhatsApp answers a request on cl, the
 // client current when the lock was raised: an answer is WhatsApp
 // confirming the socket, the same evidence a Connected or a
@@ -87,12 +103,7 @@ func (b *Bridge) confirmLink(cl *whatsmeow.Client, seq uint64) {
 		err := probe(ctx, cl)
 		cancel()
 		if err == nil {
-			b.lockMu.Lock()
-			if b.wa() == cl && b.lockSeq.Load() == seq && b.state.CompareAndSwap(int32(stConnecting), int32(stConnected)) {
-				b.stateSince.Store(time.Now().Unix())
-				b.keepAliveLocked.Store(false)
-			}
-			b.lockMu.Unlock()
+			b.liftLock(func() bool { return b.wa() == cl && b.lockSeq.Load() == seq })
 			return
 		}
 		select {
@@ -207,9 +218,10 @@ func (b *Bridge) handleEvent(raw any) {
 		// Connected will follow, so this is the way back. Only the lock the
 		// keepalives raised is lifted: one raised since by any other route
 		// (a real disconnect, a new Connect, a logout) cleared the flag.
-		if b.keepAliveLocked.CompareAndSwap(true, false) && connState(b.state.Load()) == stConnecting {
-			b.setState(stConnected)
-		}
+		// Under lockMu, and as a compare-and-swap on the state, so a
+		// Disconnected (dispatched concurrently with this) cannot raise
+		// its lock between the check and the change and have it undone.
+		b.liftLock(func() bool { return b.keepAliveLocked.Load() })
 	case *events.PairSuccess:
 		// The account is known from this instant — whatsmeow has stored the
 		// identity and will now reconnect, and the link-time history sync

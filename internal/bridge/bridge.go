@@ -562,8 +562,10 @@ func (b *Bridge) loggedOut() <-chan error {
 	b.clientMu.Lock()
 	b.pairErr = ""
 	b.clientMu.Unlock()
+	b.lockMu.Lock() // one step against a lock being lifted concurrently
 	b.noteDisconnect("logged_out")
 	b.setState(stUnpaired)
+	b.lockMu.Unlock()
 
 	done := make(chan error, 1)
 	b.logouts.Add(1)
