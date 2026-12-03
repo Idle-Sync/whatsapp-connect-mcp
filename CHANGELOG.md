@@ -70,6 +70,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does not go out at three. One held back only by the rate limit is still
   sent, however late.
 
+## [0.4.3] - 2026-12-04
+
 ### Fixed
 
 - **Claude Desktop works with the http transport, and `doctor` stops
