@@ -95,6 +95,9 @@ func (b *Bridge) confirmLink(cl *whatsmeow.Client, seq uint64) {
 		probe = probeLink
 	}
 	wait := confirmRetryFirst
+	if b.confirmFirst > 0 {
+		wait = b.confirmFirst
+	}
 	for {
 		if b.wa() != cl || b.lockSeq.Load() != seq || connState(b.state.Load()) != stConnecting {
 			return

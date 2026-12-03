@@ -412,10 +412,11 @@ func resolveMessageAuthor(st Store, chatJID, id string) (string, error) {
 // half-answer the lock exists to prevent.
 func refuseWhileLocked(st Store) error { return st.Readable() }
 
-// submitLocked is how every send and schedule tool submits one delivery to
-// its gate: refused while the store is locked, then drafted or committed
-// with the store's contact names in the preview. One place, so a tool
-// added later cannot submit around the lock.
+// submitLocked is how a send or schedule tool submits one delivery to its
+// gate: refused while the store is locked, then drafted or committed with
+// the store's contact names in the preview. Every single-delivery tool
+// uses it, so one added later cannot submit around the lock; mark_read,
+// which submits a batch, checks the lock once itself before the loop.
 func submitLocked(ctx context.Context, g *gate.Gate, st Store, d gate.Delivery, draftToken string) (gate.Result, error) {
 	if err := refuseWhileLocked(st); err != nil {
 		return gate.Result{}, err

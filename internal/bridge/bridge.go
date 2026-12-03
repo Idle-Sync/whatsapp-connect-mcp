@@ -156,6 +156,10 @@ type Bridge struct {
 	// probe is the request confirmLink sends; nil means probeLink. A
 	// field so tests can answer it without a socket.
 	probe func(ctx context.Context, cl *whatsmeow.Client) error
+	// confirmFirst, when set, replaces confirmRetryFirst for this bridge:
+	// a field rather than a change to the package value, so a test can
+	// shorten it without racing confirmLink loops other tests left running.
+	confirmFirst time.Duration
 	// download fetches a message's attachment; nil means downloadMessage.
 	// A field so tests can hold a download open across a logout.
 	download func(ctx context.Context, msg *waE2E.Message) ([]byte, error)
@@ -563,18 +567,23 @@ func (b *Bridge) loggedOut() <-chan error {
 	b.pairedJID = ""
 	hook := b.onLoggedOut
 	b.clientMu.Unlock()
-	b.logoutGen.Add(1)
-	b.pairMu.Unlock()
 
 	// Before anything is deleted: a history-sync batch still being
 	// written on another goroutine must find its remaining writes dropped,
 	// not landing in the store the wipe points at next.
 	b.ingestPaused.Store(true)
-	b.setPairErr(nil) // the next pairing's hook decides afresh
-	b.lockMu.Lock()   // one step against a lock being lifted concurrently
+	b.lockMu.Lock() // one step against a lock being lifted concurrently
 	b.noteDisconnect("logged_out")
 	b.setState(stUnpaired)
 	b.lockMu.Unlock()
+	b.setPairErr(nil) // the next pairing's hook decides afresh, and reads stay locked by the state
+	// Only now, with reads locked, does the logout count move: a caller
+	// that reads the new count (LogoutCount, before its lock check) then
+	// fails that check, and one that read the old count is refused by
+	// DownloadMedia. Counting first would leave a gap in which a caller
+	// took the new count and still passed the lock.
+	b.logoutGen.Add(1)
+	b.pairMu.Unlock()
 
 	done := make(chan error, 1)
 	b.logouts.Add(1)

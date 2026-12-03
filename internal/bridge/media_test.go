@@ -141,3 +141,35 @@ func TestDownloadAfterALogoutSinceTheCountWritesNothing(t *testing.T) {
 		t.Fatalf("the media directory was written: %v", err)
 	}
 }
+
+// By the time a logout's count moves, reads are already locked, so a
+// caller that takes the new count cannot also pass the lock check.
+func TestLogoutLocksBeforeItCounts(t *testing.T) {
+	b, _ := newTestBridge(t)
+	b.remember("15551234567@s.whatsapp.net")
+	b.handleEvent(&events.Connected{})
+	before := b.LogoutCount()
+	stop := make(chan struct{})
+	bad := make(chan struct{}, 1)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if b.LogoutCount() != before && b.Ready() {
+				bad <- struct{}{}
+				return
+			}
+		}
+	}()
+	b.handleEvent(&events.LoggedOut{})
+	b.waitLogouts()
+	close(stop)
+	select {
+	case <-bad:
+		t.Fatal("the logout count moved while reads were still open")
+	default:
+	}
+}
