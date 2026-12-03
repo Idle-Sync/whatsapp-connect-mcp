@@ -2,12 +2,16 @@ package bridge
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/idle-sync/whatsapp-connect-mcp/internal/store"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/types/events"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -82,5 +86,34 @@ func TestSanitizeMediaFilenameRejectsTraversalAndAcceptsPlainNames(t *testing.T)
 				t.Fatalf("sanitizeMediaFilename(%q) = %q, want %q", c.in, got, c.want)
 			}
 		})
+	}
+}
+
+// TestDownloadAcrossALogoutWritesNothing: a download still in flight when
+// the account is logged out must not write the logged-out account's media
+// back after the wipe.
+func TestDownloadAcrossALogoutWritesNothing(t *testing.T) {
+	b, _ := newTestBridge(t)
+	release := make(chan struct{})
+	b.download = func(context.Context, *waE2E.Message) ([]byte, error) { <-release; return []byte("x"), nil }
+	ref, err := proto.Marshal(&waE2E.Message{ImageMessage: &waE2E.ImageMessage{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.remember("15551234567@s.whatsapp.net")
+	dest := filepath.Join(t.TempDir(), "media", "chat")
+
+	got := make(chan error, 1)
+	go func() { _, err := b.DownloadMedia(context.Background(), ref, dest, "m1.jpg"); got <- err }()
+	time.Sleep(20 * time.Millisecond) // the download is under way
+	b.handleEvent(&events.LoggedOut{})
+	b.waitLogouts()
+	close(release)
+
+	if err := <-got; !errors.Is(err, store.ErrLocked) {
+		t.Fatalf("DownloadMedia across a logout = %v, want ErrLocked", err)
+	}
+	if _, err := os.Stat(dest); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the media directory was written back: %v", err)
 	}
 }

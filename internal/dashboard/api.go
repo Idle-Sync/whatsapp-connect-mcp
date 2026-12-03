@@ -358,6 +358,10 @@ func (h *Handler) handleMedia(w http.ResponseWriter, r *http.Request) {
 	path := filepath.Join(dir, name)
 	if _, err := os.Stat(path); err != nil { // #nosec G703 -- dir and name are traversal-checked by medianame just above
 		if _, err := h.deps.Bridge.DownloadMedia(r.Context(), ref, dir, name); err != nil {
+			if errors.Is(err, store.ErrLocked) { // logged out while downloading
+				h.storeError(w, err, "")
+				return
+			}
 			h.writeJSON(w, http.StatusBadGateway, map[string]string{"error": "media download failed"})
 			return
 		}

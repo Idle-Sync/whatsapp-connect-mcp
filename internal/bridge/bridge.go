@@ -152,6 +152,9 @@ type Bridge struct {
 	// probe is the request confirmLink sends; nil means probeLink. A
 	// field so tests can answer it without a socket.
 	probe func(ctx context.Context, cl *whatsmeow.Client) error
+	// download fetches a message's attachment; nil means downloadMessage.
+	// A field so tests can hold a download open across a logout.
+	download func(ctx context.Context, msg *waE2E.Message) ([]byte, error)
 
 	// onLoggedOut runs once per logout, server- or user-initiated, with the
 	// account that was logged out. See OnLoggedOut. onPaired runs whenever
@@ -1099,11 +1102,29 @@ func (b *Bridge) DownloadMedia(ctx context.Context, ref []byte, destDir, filenam
 		return "", err
 	}
 
-	data, err := b.downloadMessage(ctx, &msg)
+	// The fetch is over HTTP and does not depend on the socket, so a
+	// logout can land while it runs, and its wipe can delete destDir
+	// meanwhile. The file is written only if no logout has happened since
+	// the download started, under logoutMu, which the wipe holds: a logout
+	// after the check waits for the write and then deletes the file with
+	// the rest, and one before it is seen here. Otherwise the logged-out
+	// account's media would be written back after the wipe reported
+	// success, in a directory nothing revisits.
+	gen := b.logoutGen.Load()
+	download := b.download
+	if download == nil {
+		download = b.downloadMessage
+	}
+	data, err := download(ctx, &msg)
 	if err != nil {
 		return "", b.waErr("download media", err)
 	}
 
+	b.logoutMu.Lock()
+	defer b.logoutMu.Unlock()
+	if b.logoutGen.Load() != gen {
+		return "", store.ErrLocked
+	}
 	if err := os.MkdirAll(destDir, 0o700); err != nil {
 		return "", fileErr("create media directory", err)
 	}
