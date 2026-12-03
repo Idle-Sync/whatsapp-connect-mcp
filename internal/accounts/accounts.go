@@ -225,6 +225,12 @@ func Current(dataDir string) (string, error) {
 // the backup snapshots — full copies of that same database — in place.
 // The error, if any, names every path that could not be deleted.
 func Wipe(p Paths) (removed []string, err error) {
+	// A zero or relative Paths would resolve media/ and backups/ against
+	// the working directory: refuse it rather than delete whatever is
+	// there. For builds Paths from the data directory, which is absolute.
+	if p.Dir == "" || !filepath.IsAbs(p.Dir) {
+		return nil, errors.New("wipe: no account directory")
+	}
 	deadline := time.Now().Add(removeWait)
 	var failures []error
 	messages := p.Messages()

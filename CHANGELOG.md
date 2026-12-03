@@ -46,8 +46,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refused once for the same reason, since it carries no identity to check.
   Reads lock the moment the logout is seen; the deletion itself runs in
   the background, and the `logout` command and Unlink wait up to a minute
-  for it to finish. A backup still being written when the logout lands is
-  discarded rather than kept. If a pairing cannot be taken up (its files
+  for it to finish. A backup or an attachment download still under way
+  when the logout lands is discarded rather than kept, and the dashboard
+  revalidates contact photos on every view, so the browser does not keep
+  showing the old account's. If a pairing cannot be taken up (its files
   cannot be opened, say), the dashboard says so instead of blaming the
   connection.
   A pairing into a running server — the first one, or another number

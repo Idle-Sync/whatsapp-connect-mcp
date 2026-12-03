@@ -280,3 +280,13 @@ func TestRemoveRetryingTriesOnceAfterTheDeadline(t *testing.T) {
 		t.Fatalf("err %v, calls %d after %v; want retries until the deadline, then the last error", err, calls, time.Since(start))
 	}
 }
+
+// A zero or relative Paths is refused rather than resolved against the
+// working directory.
+func TestWipeRefusesAnEmptyOrRelativeDir(t *testing.T) {
+	for _, dir := range []string{"", "accounts/1"} {
+		if removed, err := Wipe(Paths{Dir: dir}); err == nil || len(removed) != 0 {
+			t.Errorf("Wipe(%q) = %v, %v; want a refusal", dir, removed, err)
+		}
+	}
+}
